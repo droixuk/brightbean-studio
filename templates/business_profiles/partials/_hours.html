@@ -1,0 +1,122 @@
+{% load business_profile_tags %}
+{{ regular_days|json_script:"bp-regular-days" }}
+{{ more_hours|json_script:"bp-more-hours" }}
+{{ more_hours_types|json_script:"bp-more-types" }}
+<form method="post" action="{% url 'business_profiles:save_hours' workspace_id=workspace_id account_id=account.id %}"
+      hx-post="{% url 'business_profiles:save_hours' workspace_id=workspace_id account_id=account.id %}"
+      hx-target="#business-profile" hx-select="#business-profile" hx-swap="outerHTML"
+      x-data="bpHoursEditor()" @submit="saving = true" class="space-y-8">
+    {% csrf_token %}
+    <input type="hidden" name="regular_hours" :value="JSON.stringify(days)">
+    <input type="hidden" name="more_hours" :value="JSON.stringify(more)">
+    <fieldset {% if not can_edit %}disabled{% endif %} class="space-y-8 min-w-0">
+
+    <!-- Regular hours -->
+    <section>
+        <div class="mb-3">
+            <h3 class="text-sm font-semibold text-stone-900">Opening hours</h3>
+            <p class="text-xs text-stone-500 mt-0.5">Times are 24-hour (HH:MM). A range that closes before it opens runs past midnight; 00:00 to 24:00 means open 24 hours.</p>
+        </div>
+        <div class="bg-white rounded-xl border border-stone-200 divide-y divide-stone-100">
+            <template x-for="day in days" :key="day.day">
+                <div class="flex flex-wrap items-start gap-3 px-4 py-3">
+                    <div class="w-28 flex items-center gap-2 pt-1.5">
+                        <input type="checkbox" class="rounded border-stone-300 text-orange-500 focus:ring-orange-500" :checked="!day.closed" @change="toggle(day)" :aria-label="'Open on ' + day.label">
+                        <span class="text-sm font-medium text-stone-800" x-text="day.label"></span>
+                    </div>
+                    <div class="flex-1 min-w-0 space-y-2">
+                        <p x-show="day.closed" class="text-sm text-stone-400 pt-1.5">Closed</p>
+                        <template x-for="(range, i) in day.ranges" :key="i">
+                            <div x-show="!day.closed" class="flex items-center gap-2">
+                                <input type="text" inputmode="numeric" maxlength="5" x-model="range.open" placeholder="09:00" class="w-20 px-2.5 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none" aria-label="Opens">
+                                <span class="text-stone-400 text-sm">to</span>
+                                <input type="text" inputmode="numeric" maxlength="5" x-model="range.close" placeholder="17:00" class="w-20 px-2.5 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none" aria-label="Closes">
+                                <button type="button" @click="removeRange(day, i)" class="p-1 text-stone-400 hover:text-red-500 rounded cursor-pointer" title="Remove range">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                                </button>
+                            </div>
+                        </template>
+                    </div>
+                    <div class="flex items-center gap-2 pt-1">
+                        <button type="button" x-show="!day.closed" @click="addRange(day)" class="text-xs font-medium text-orange-600 hover:text-orange-700 cursor-pointer">+ Add hours</button>
+                        <button type="button" @click="copyToAll(day)" class="text-xs text-stone-500 hover:text-stone-700 cursor-pointer" title="Copy these hours to every day">Copy to all</button>
+                    </div>
+                </div>
+            </template>
+        </div>
+    </section>
+
+    <!-- More hours -->
+    <section>
+        <div class="mb-3">
+            <h3 class="text-sm font-semibold text-stone-900">More hours</h3>
+            <p class="text-xs text-stone-500 mt-0.5">Hours for specific services, such as pickup or delivery. The types on offer depend on the location's categories.</p>
+        </div>
+        <template x-for="(entry, e) in more" :key="entry.hoursTypeId">
+            <div class="bg-white rounded-xl border border-stone-200 mb-3">
+                <div class="flex items-center justify-between px-4 py-2.5 border-b border-stone-100">
+                    <span class="text-sm font-semibold text-stone-800" x-text="typeLabel(entry.hoursTypeId)"></span>
+                    <button type="button" @click="removeMore(e)" class="text-xs text-stone-500 hover:text-red-600 cursor-pointer">Remove</button>
+                </div>
+                <div class="divide-y divide-stone-100">
+                    <template x-for="day in entry.days" :key="day.day">
+                        <div class="flex flex-wrap items-start gap-3 px-4 py-2.5">
+                            <div class="w-28 flex items-center gap-2 pt-1.5">
+                                <input type="checkbox" class="rounded border-stone-300 text-orange-500 focus:ring-orange-500" :checked="!day.closed" @change="toggle(day)" :aria-label="'Open on ' + day.label">
+                                <span class="text-sm text-stone-700" x-text="day.label"></span>
+                            </div>
+                            <div class="flex-1 min-w-0 space-y-2">
+                                <p x-show="day.closed" class="text-sm text-stone-400 pt-1.5">Closed</p>
+                                <template x-for="(range, i) in day.ranges" :key="i">
+                                    <div x-show="!day.closed" class="flex items-center gap-2">
+                                        <input type="text" inputmode="numeric" maxlength="5" x-model="range.open" class="w-20 px-2.5 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none" aria-label="Opens">
+                                        <span class="text-stone-400 text-sm">to</span>
+                                        <input type="text" inputmode="numeric" maxlength="5" x-model="range.close" class="w-20 px-2.5 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none" aria-label="Closes">
+                                        <button type="button" @click="removeRange(day, i)" class="p-1 text-stone-400 hover:text-red-500 rounded cursor-pointer" title="Remove range">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                                        </button>
+                                    </div>
+                                </template>
+                            </div>
+                            <button type="button" x-show="!day.closed" @click="addRange(day)" class="text-xs font-medium text-orange-600 hover:text-orange-700 pt-1 cursor-pointer">+ Add hours</button>
+                        </div>
+                    </template>
+                </div>
+            </div>
+        </template>
+        <div class="flex flex-wrap items-center gap-2" x-show="availableTypes().length">
+            <select x-model="newType" class="px-3 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none">
+                <option value="">Add hours for…</option>
+                <template x-for="t in availableTypes()" :key="t.hoursTypeId">
+                    <option :value="t.hoursTypeId" x-text="t.displayName"></option>
+                </template>
+            </select>
+            <button type="button" @click="addMore()" :disabled="!newType" class="px-3 py-1.5 text-xs font-semibold text-stone-700 bg-stone-100 rounded-full hover:bg-stone-200 cursor-pointer disabled:opacity-50">Add</button>
+        </div>
+        <p x-show="!types.length && !more.length" class="text-xs text-stone-400">Google offers no extra hours types for this location's categories.</p>
+    </section>
+
+    <!-- Open status -->
+    <section x-data="{ status: '{{ open_status }}' }">
+        <div class="mb-3">
+            <h3 class="text-sm font-semibold text-stone-900">Open status</h3>
+            <p class="text-xs text-stone-500 mt-0.5">Use "Temporarily closed" for closures longer than six days; holiday hours cannot cover them.</p>
+        </div>
+        <select name="open_status" x-model="status" class="px-3 py-2 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none">
+            {% for value in open_statuses %}
+            <option value="{{ value }}" {% if value == open_status %}selected{% endif %}>{{ value|open_status_label }}</option>
+            {% endfor %}
+        </select>
+        <p x-show="status === 'CLOSED_PERMANENTLY'" x-cloak class="mt-2 text-xs text-red-600">Permanently closed removes the business from most Google searches. Only choose it if the location has shut for good.</p>
+    </section>
+    </fieldset>
+
+    {% if can_edit %}
+    <div class="flex items-center gap-3 pt-2 border-t border-stone-100">
+        <button type="submit" :disabled="saving" class="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-orange-500 rounded-full hover:bg-orange-600 transition-colors cursor-pointer disabled:opacity-50">
+            <span x-text="saving ? 'Saving…' : 'Save hours'">Save hours</span>
+        </button>
+        <p class="text-xs text-stone-400">All changes go to Google in one edit. Google may review them before they show.</p>
+    </div>
+    {% endif %}
+</form>
