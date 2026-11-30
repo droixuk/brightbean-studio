@@ -40,6 +40,12 @@ from providers import is_video_only, requires_media
 from providers.tiktok import VALID_PRIVACY_LEVELS as TIKTOK_PRIVACY_LEVELS
 
 from .forms import ContentCategoryForm, PostForm
+from .google_business import (
+    google_business_summary,
+    merge_google_business_extra,
+    panel_submitted,
+    parse_google_business_extra,
+)
 from .models import (
     ContentCategory,
     Feed,
@@ -409,6 +415,13 @@ def _sync_platform_posts(request, post, workspace, initial_status=None):
                     extra["video_cover_timestamp_ms"] = cover_ms_val
             pp.platform_extra = extra
 
+        elif account.platform == "google_business" and panel_submitted(request.POST, acc_id):
+            # Gated on the panel's hidden marker so a save from outside the
+            # composer cannot wipe a chosen post type. ``save_post`` has already
+            # refused a panel with errors, so only valid keys arrive here.
+            gbp_extra, _errors = parse_google_business_extra(request.POST, acc_id)
+            pp.platform_extra = merge_google_business_extra(pp.platform_extra, gbp_extra)
+
         pp.save()
 
 
@@ -432,6 +445,25 @@ def _validate_pinterest_board_selection(request, post, workspace):
         if not board_id:
             return JsonResponse(
                 {"errors": {"pinterest_board": f"Select a Pinterest board for {account.account_name}."}},
+                status=400,
+            )
+    return None
+
+
+def _validate_google_business_fields(request, workspace):
+    """A 400 naming what is wrong with a selected GBP account's post settings."""
+    selected_ids = _parse_selected_account_ids(request.POST.get("selected_accounts", ""))
+    if not selected_ids:
+        return None
+    accounts = SocialAccount.objects.filter(id__in=selected_ids, workspace=workspace, platform="google_business")
+    for account in accounts:
+        if not panel_submitted(request.POST, account.id):
+            continue
+        _extra, errors = parse_google_business_extra(request.POST, account.id)
+        if errors:
+            name = account.account_name or account.account_handle or "Google Business"
+            return JsonResponse(
+                {"errors": {"google_business": [f"{name}: {error}" for error in errors]}},
                 status=400,
             )
     return None
@@ -1144,6 +1176,10 @@ def save_post(request, workspace_id, post_id=None):
     if pinterest_board_error is not None:
         return pinterest_board_error
 
+    gbp_error = _validate_google_business_fields(request, workspace)
+    if gbp_error is not None:
+        return gbp_error
+
     media_error = _validate_required_media(request, post, workspace, action)
     if media_error is not None:
         return media_error
@@ -1723,6 +1759,10 @@ def preview(request, workspace_id):
                     if override_assets
                     else media_items,
                     "has_media_override": bool(override_assets),
+                    # "Event · 5 Dec – 7 Dec" for a GBP event or offer.
+                    "gbp_summary": google_business_summary(parse_google_business_extra(request.POST, account.id)[0])
+                    if account.platform == "google_business" and panel_submitted(request.POST, account.id)
+                    else "",
                 }
             )
 

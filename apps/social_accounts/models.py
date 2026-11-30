@@ -460,6 +460,9 @@ class SocialAccount(models.Model):
         },
         "google_business": {
             "supports_first_comment": False,
+            # Rendered by the composer's GBP "Post Settings" panel; saved to
+            # platform_extra under providers.google_business.EXTRA_KEYS.
+            "advanced_fields": ["topic_type", "call_to_action", "event", "offer"],
         },
         "devto": {
             "needs_title": True,
