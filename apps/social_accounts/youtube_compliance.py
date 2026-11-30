@@ -65,8 +65,48 @@ def delete_notification_copies(messages):
 
 
 def delete_comments(messages):
-    delete_notification_copies(messages)
+    from apps.inbox.models import InboxMessage
+
+    # Deleting a thread root cascades to its replies (``parent_message``), so
+    # their notification copies must go too.
+    pks = list(messages.values_list("pk", flat=True))
+    for offset in range(0, len(pks), 500):
+        chunk = pks[offset : offset + 500]
+        delete_notification_copies(InboxMessage.objects.filter(Q(pk__in=chunk) | Q(parent_message_id__in=chunk)))
     messages.delete()
+
+
+def refreshed_comment_fields(account, message, snippet, now):
+    """Fields a successful ``comments.list`` retrieval rewrites on a stored comment.
+
+    ``extra`` is MERGED: it also carries thread, source and SLA bookkeeping
+    that a refresh must not wipe.
+    """
+    from apps.inbox.models import InboxMessage
+    from providers.youtube import comment_text
+
+    author_channel_id = (snippet.get("authorChannelId") or {}).get("value", "")
+    display_name = snippet.get("authorDisplayName", "")
+    extra = dict(message.extra or {})
+    extra["video_id"] = snippet.get("videoId", extra.get("video_id", ""))
+    extra["post_id"] = extra["video_id"]
+    if snippet.get("parentId"):
+        extra["parent_id"] = snippet["parentId"]
+    else:
+        extra.pop("parent_id", None)
+    if author_channel_id:
+        extra["author_channel_id"] = author_channel_id
+    fields = {
+        "body": comment_text(snippet),
+        "sender_name": display_name,
+        "sender_handle": display_name or author_channel_id,
+        "sender_avatar_url": snippet.get("authorProfileImageUrl", ""),
+        "api_refreshed_at": now,
+        "extra": extra,
+    }
+    if author_channel_id and author_channel_id == account.account_platform_id:
+        fields["direction"] = InboxMessage.Direction.OUTBOUND
+    return fields
 
 
 def delete_video_notification_copies(posts):
@@ -188,7 +228,7 @@ def _mark_channel_unavailable(account) -> None:
 def _delete_expired(account, now):
     from apps.analytics.models import AccountInsightsSnapshot, PostInsightsSnapshot, YouTubePeriodReport
     from apps.composer.models import PlatformPost
-    from apps.inbox.models import InboxMessage
+    from apps.inbox.models import InboxMessage, YouTubeVideoMeta
     from apps.notifications.models import Notification
     from apps.publisher.models import PublishLog
 
@@ -197,6 +237,7 @@ def _delete_expired(account, now):
         Q(api_refreshed_at__lte=cutoff) | Q(api_refreshed_at__isnull=True, created_at__lte=cutoff)
     )
     delete_comments(comments)
+    YouTubeVideoMeta.objects.filter(social_account=account, api_refreshed_at__lte=cutoff).delete()
     stale_videos = (
         PlatformPost.objects.filter(social_account=account)
         .exclude(platform_post_id="")
@@ -214,6 +255,7 @@ def _delete_expired(account, now):
     # Missing/deleted video API copies include dependent comment copies.
     video_ids = list(stale_videos.values_list("platform_post_id", flat=True))
     delete_comments(InboxMessage.objects.filter(social_account=account, extra__video_id__in=video_ids))
+    YouTubeVideoMeta.objects.filter(social_account=account, video_id__in=video_ids).delete()
     stale_videos.delete()
     if (account.youtube_profile_refreshed_at or account.connected_at) <= cutoff:
         SocialAccount.objects.filter(pk=account.pk).update(
@@ -265,7 +307,7 @@ def _delete_expired(account, now):
 def check_connection(account, *, provider=None, now=None, enforce=True):
     from apps.analytics.tasks import _resolve_provider, _write_post_metrics_snapshot
     from apps.composer.models import PlatformPost
-    from apps.inbox.models import InboxMessage
+    from apps.inbox.models import InboxMessage, YouTubeVideoMeta
 
     now = now or timezone.now()
     try:
@@ -319,7 +361,11 @@ def check_connection(account, *, provider=None, now=None, enforce=True):
         video_ids = sorted(video_ids)
         for offset in range(0, len(video_ids), 50):
             batch_ids = video_ids[offset : offset + 50]
-            metrics = provider.get_post_metrics_batch(token, batch_ids)
+            # Titles/thumbnails ride along on the same request (videos.list
+            # costs 1 unit whatever parts it returns), refreshing the inbox's
+            # YouTubeVideoMeta copies at no extra quota.
+            video_meta: dict[str, dict] = {}
+            metrics = provider.get_post_metrics_batch(token, batch_ids, video_meta=video_meta)
             batch = [p for p in posts if p.platform_post_id in batch_ids]
             with transaction.atomic():
                 if (
@@ -328,12 +374,14 @@ def check_connection(account, *, provider=None, now=None, enforce=True):
                     .exists()
                 ):
                     return
+                if isinstance(video_meta, dict) and video_meta:
+                    YouTubeVideoMeta.store(account, {v: data for v, data in video_meta.items() if v in metrics}, now)
                 if enforce:
+                    missing_videos = [v for v in batch_ids if v not in metrics]
                     delete_comments(
-                        InboxMessage.objects.filter(
-                            social_account=account, extra__video_id__in=[v for v in batch_ids if v not in metrics]
-                        )
+                        InboxMessage.objects.filter(social_account=account, extra__video_id__in=missing_videos)
                     )
+                    YouTubeVideoMeta.objects.filter(social_account=account, video_id__in=missing_videos).delete()
                 for post in batch:
                     if post.platform_post_id not in metrics:
                         if enforce:
@@ -375,15 +423,7 @@ def check_connection(account, *, provider=None, now=None, enforce=True):
                     else:
                         delete_notification_copies(InboxMessage.objects.filter(pk=message.pk))
                         InboxMessage.objects.filter(pk=message.pk).update(
-                            body=snippet.get("textOriginal", snippet.get("textDisplay", "")),
-                            sender_name=snippet.get("authorDisplayName", ""),
-                            sender_handle=(snippet.get("authorChannelId") or {}).get("value", ""),
-                            sender_avatar_url=snippet.get("authorProfileImageUrl", ""),
-                            api_refreshed_at=now,
-                            extra={
-                                "video_id": snippet.get("videoId", message.extra.get("video_id", "")),
-                                "parent_id": snippet.get("parentId", ""),
-                            },
+                            **refreshed_comment_fields(account, message, snippet, now)
                         )
     except Exception as exc:
         if permanent_grant_rejection(exc):

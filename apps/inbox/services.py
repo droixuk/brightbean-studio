@@ -24,6 +24,7 @@ from providers.meta_messaging import META_DM_PLATFORMS
 
 from .models import InboxMessage, InboxReply, InboxSLAConfig
 from .reply_policy import PROGRAMMATIC, recipient_id, reply_eligibility
+from .threads import thread_root, touch_thread
 
 logger = logging.getLogger(__name__)
 
@@ -114,16 +115,24 @@ def _dispatch_to_platform(message: InboxMessage, body: str, *, origin=PROGRAMMAT
     return result.platform_message_id
 
 
-def _apply_post_send_side_effects(message: InboxMessage) -> None:
-    """Resolve or open the message after a reply goes out, per SLA config."""
+def _apply_post_send_side_effects(message: InboxMessage, sent_at=None) -> None:
+    """Resolve or open the message (and its thread root) after a reply goes out.
+
+    The status change follows the SLA config. The root also gets its
+    ``last_activity_at`` raised so the thread moves to the top of the feed.
+    """
+    root = thread_root(message)
+    touch_thread(root, sent_at or timezone.now())
     sla_config = InboxSLAConfig.objects.filter(workspace=message.workspace, is_active=True).first()
-    if sla_config and sla_config.auto_resolve_on_reply:
-        if message.status != InboxMessage.Status.RESOLVED:
-            message.status = InboxMessage.Status.RESOLVED
-            message.save(update_fields=["status"])
-    elif message.status == InboxMessage.Status.UNREAD:
-        message.status = InboxMessage.Status.OPEN
-        message.save(update_fields=["status"])
+    targets = [message] if root.pk == message.pk else [message, root]
+    for target in targets:
+        if sla_config and sla_config.auto_resolve_on_reply:
+            if target.status != InboxMessage.Status.RESOLVED:
+                target.status = InboxMessage.Status.RESOLVED
+                target.save(update_fields=["status"])
+        elif target.status == InboxMessage.Status.UNREAD:
+            target.status = InboxMessage.Status.OPEN
+            target.save(update_fields=["status"])
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +240,7 @@ def send_reply_now(reply: InboxReply, *, actor=None, origin=PROGRAMMATIC) -> Inb
         raise failure
     # SLA bookkeeping must not roll back a reply already delivered externally.
     try:
-        _apply_post_send_side_effects(message)
+        _apply_post_send_side_effects(message, reply.sent_at)
     except Exception:
         logger.exception("Inbox reply %s was sent, but updating the message status failed", reply.id)
     return reply

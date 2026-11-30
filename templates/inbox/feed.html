@@ -37,17 +37,18 @@
 
     /* Message rows */
     .inbox-row {
-        display: flex; gap: 10px; padding: 12px 16px;
+        display: flex; gap: 10px; padding: 12px 16px 12px 18px;
         border-bottom: 1px solid var(--surface-2);
         cursor: pointer; transition: background var(--dur-fast) ease;
         position: relative;
     }
     .inbox-row:hover { background: var(--surface-1); }
-    .inbox-row.is-active { background: var(--primary-soft); border-left: 3px solid var(--primary); padding-left: 13px; }
+    .inbox-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+    .inbox-row.is-active { background: var(--primary-soft); border-left: 3px solid var(--primary); padding-left: 15px; }
     .inbox-row.is-unread .inbox-row-sender { font-weight: 700; color: var(--text-primary); }
     .inbox-row.is-unread .inbox-row-preview { color: var(--text-primary); }
     .inbox-row.is-unread::before {
-        content: ''; position: absolute; left: 6px; top: 50%; transform: translateY(-50%);
+        content: ''; position: absolute; left: 6px; top: 22px;
         width: 6px; height: 6px; border-radius: 50%; background: var(--primary);
     }
 
@@ -123,31 +124,16 @@
 {% endblock %}
 
 {% block content %}
-<div class="inbox-shell" x-data="inboxController()">
+<div class="inbox-shell" x-data="inboxController()" @inbox-back.window="activePanel = 'list'">
 
     <!-- Header -->
     <div class="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-5 py-3 border-b border-stone-200 flex-shrink-0">
         <div class="flex items-center gap-3 sm:gap-4">
             <h1 class="text-base font-semibold text-stone-900" style="letter-spacing: -0.01em;">Inbox</h1>
-            <div class="flex items-center gap-1 bg-stone-50 rounded-full p-0.5">
-                <a href="{% url 'inbox:feed' workspace_id=workspace.id %}"
-                   class="inbox-tab {% if current_view == 'all' %}active{% endif %}"
-                   hx-get="{% url 'inbox:feed' workspace_id=workspace.id %}?view=all"
-                   hx-target="#inbox-message-list"
-                   hx-swap="innerHTML"
-                   hx-push-url="true">All</a>
-                <a href="{% url 'inbox:feed' workspace_id=workspace.id %}?view=mine"
-                   class="inbox-tab {% if current_view == 'mine' %}active{% endif %}"
-                   hx-get="{% url 'inbox:feed' workspace_id=workspace.id %}?view=mine"
-                   hx-target="#inbox-message-list"
-                   hx-swap="innerHTML"
-                   hx-push-url="true">My Queue</a>
-                <a href="{% url 'inbox:feed' workspace_id=workspace.id %}?view=unassigned"
-                   class="inbox-tab {% if current_view == 'unassigned' %}active{% endif %}"
-                   hx-get="{% url 'inbox:feed' workspace_id=workspace.id %}?view=unassigned"
-                   hx-target="#inbox-message-list"
-                   hx-swap="innerHTML"
-                   hx-push-url="true">Unassigned</a>
+            <div class="flex items-center gap-1 bg-stone-50 rounded-full p-0.5" role="tablist">
+                <button type="button" class="inbox-tab" :class="view === 'all' && 'active'" @click="setView('all')">All</button>
+                <button type="button" class="inbox-tab" :class="view === 'mine' && 'active'" @click="setView('mine')">My Queue</button>
+                <button type="button" class="inbox-tab" :class="view === 'unassigned' && 'active'" @click="setView('unassigned')">Unassigned</button>
             </div>
         </div>
         <div class="flex items-center gap-2">
@@ -197,18 +183,10 @@
         <!-- Right: Detail Panel -->
         <div class="inbox-detail-pane" id="inbox-detail-panel"
              :data-mobile-visible="activePanel === 'detail' ? '' : undefined">
-            <!-- Mobile back button -->
-            <div class="flex md:hidden items-center gap-2 px-3 py-2.5 border-b border-stone-200 flex-shrink-0">
-                <button @click="activePanel = 'list'"
-                        class="flex items-center gap-1.5 text-sm font-medium text-stone-600 hover:text-stone-900 transition-colors cursor-pointer">
-                    <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
-                    Back
-                </button>
-            </div>
             <!-- Empty state shown when no message is selected -->
             <div class="inbox-empty-detail">
                 <svg class="w-12 h-12" style="color: var(--neutral-300);" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg>
-                <p class="text-sm font-medium" style="color: var(--text-tertiary);">Select a message to view details</p>
+                <p class="text-sm font-medium" style="color: var(--text-tertiary);">Select a conversation</p>
             </div>
         </div>
 
@@ -218,9 +196,17 @@
 
 {% block extra_js %}
 <script nonce="{{ request.csp_nonce }}">
+window.inboxInline = true;
 function inboxController() {
     return {
         activePanel: 'list',
+        view: '{{ current_view|default:"all"|escapejs }}',
+
+        setView(view) {
+            this.view = view;
+            this.$refs.viewInput.value = view;
+            htmx.trigger('#inbox-filters', 'change');
+        },
         selected: new Set(),
         get selectedCount() { return this.selected.size; },
 
@@ -246,12 +232,16 @@ function inboxController() {
             const ids = Array.from(this.selected).join(',');
 
             /* Build a hidden form and submit via HTMX */
-            const container = document.createElement('div');
-            container.innerHTML = `<form>
-                <input type="hidden" name="message_ids" value="${ids}">
-                <input type="hidden" name="action" value="${action}">
-            </form>`;
-            const form = container.querySelector('form');
+            const form = document.createElement('form');
+            const add = (name, value) => {
+                const input = document.createElement('input');
+                input.type = 'hidden'; input.name = name; input.value = value;
+                form.appendChild(input);
+            };
+            add('message_ids', ids);
+            add('action', action);
+            /* Keep the list the user is looking at: send the current view and filters */
+            for (const [name, value] of new FormData(document.getElementById('inbox-filters'))) add(name, value);
             document.body.appendChild(form);
 
             htmx.ajax('POST',

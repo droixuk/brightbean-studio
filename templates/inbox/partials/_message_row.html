@@ -1,65 +1,96 @@
 {% load humanize %}
+{% comment %}
+One conversation in the feed. `message` is the conversation's root, annotated
+by threads.annotate_threads (reply_count, has_unread) with `source` attached.
+`oob` re-renders the row out of band after a change in the panel.
+{% endcomment %}
+{% with activity=message.last_activity_at|default:message.received_at %}
 <div id="msg-{{ message.id }}"
-     class="inbox-row {% if message.status == 'unread' %}is-unread{% endif %}"
+     class="inbox-row {% if message.has_unread or message.status == 'unread' %}is-unread{% endif %}"
+     {% if oob %}hx-swap-oob="true"{% endif %}
      @click="selectMessage('{{ message.id }}', '{% url 'inbox:message_detail' workspace_id=workspace.id message_id=message.id %}')"
+     @keydown.enter.prevent="selectMessage('{{ message.id }}', '{% url 'inbox:message_detail' workspace_id=workspace.id message_id=message.id %}')"
      role="button"
      tabindex="0">
 
     <!-- Checkbox -->
-    <div class="flex-shrink-0 pt-0.5" @click.stop>
+    <div class="flex-shrink-0 pt-2.5" @click.stop>
         <input type="checkbox"
                :checked="isSelected('{{ message.id }}')"
                @change="toggleSelect('{{ message.id }}')"
+               aria-label="Select conversation"
                class="w-3.5 h-3.5 rounded border-stone-300 text-orange-500 focus:ring-orange-200 cursor-pointer">
     </div>
 
-    <!-- Platform icon -->
-    <div class="flex-shrink-0 pt-0.5">
-        {% include "partials/_platform_icon.html" with platform=message.social_account.platform size="sm" %}
-    </div>
-
-    <!-- Avatar -->
-    <div class="flex-shrink-0">
+    <!-- Sender avatar with platform badge -->
+    <div class="relative flex-shrink-0 self-start w-9 h-9">
         {% if message.sender_avatar_url %}
-        <img src="{{ message.sender_avatar_url }}" alt="" class="w-8 h-8 rounded-full object-cover">
+        <img src="{{ message.sender_avatar_url }}" alt="" class="w-9 h-9 rounded-full object-cover" referrerpolicy="no-referrer"
+             x-data @error="$el.style.display='none';$el.nextElementSibling.style.display='flex'">
+        <div class="w-9 h-9 rounded-full items-center justify-center text-[12px] font-bold text-stone-500" style="display:none; background: var(--surface-2);">{{ message.sender_name|cut:"@"|make_list|first|upper }}</div>
         {% else %}
-        <div class="w-8 h-8 rounded-full flex items-center justify-center text-[11px] font-bold text-stone-500" style="background: var(--surface-2);">
-            {{ message.sender_name|make_list|first|upper }}
-        </div>
+        <div class="w-9 h-9 rounded-full flex items-center justify-center text-[12px] font-bold text-stone-500" style="background: var(--surface-2);">{{ message.sender_name|cut:"@"|make_list|first|upper }}</div>
         {% endif %}
+        <span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-white rounded-full flex items-center justify-center">
+            {% include "partials/_platform_icon.html" with platform=message.social_account.platform size="sm" %}
+        </span>
     </div>
 
     <!-- Content -->
     <div class="flex-1 min-w-0">
-        <div class="flex items-center gap-2 mb-0.5">
+        <div class="flex items-baseline gap-2">
             <span class="inbox-row-sender text-[13px] font-semibold text-stone-700 truncate">{{ message.sender_name }}</span>
-            {% if message.sender_handle %}
-            <span class="text-[11px] text-stone-400 truncate">@{{ message.sender_handle }}</span>
+            {% if message.message_type == 'dm' %}
+            <span class="text-[10px] font-semibold uppercase tracking-wide text-stone-400 flex-shrink-0">DM</span>
+            {% elif message.message_type == 'mention' %}
+            <span class="text-[10px] font-semibold uppercase tracking-wide text-stone-400 flex-shrink-0">Mention</span>
+            {% elif message.message_type == 'review' %}
+            <span class="text-[10px] font-semibold uppercase tracking-wide text-stone-400 flex-shrink-0">Review</span>
             {% endif %}
-            <span class="text-[11px] text-stone-400 ml-auto flex-shrink-0" title="{{ message.received_at|date:'N j, Y g:i A' }}">{{ message.received_at|timesince }} ago</span>
+            <span class="text-[11px] text-stone-400 ml-auto flex-shrink-0" title="{{ activity|date:'N j, Y g:i A' }}">{{ activity|timesince }}</span>
         </div>
-        <p class="inbox-row-preview text-[12px] text-stone-500 truncate leading-snug">{{ message.body|truncatewords:20 }}</p>
-        <div class="flex items-center gap-1.5 mt-1.5">
-            <!-- Type badge -->
-            <span class="badge-pill badge-type">{{ message.get_message_type_display }}</span>
-            <!-- Status badge -->
-            <span class="badge-pill badge-status-{{ message.status }}">{{ message.get_status_display }}</span>
-            <!-- Sentiment badge -->
+
+        <p class="inbox-row-preview text-[12.5px] text-stone-500 leading-snug line-clamp-2 mt-0.5">{{ message.body|default:"(no text)" }}</p>
+
+        {% if message.source %}
+        <div class="flex items-center gap-1.5 mt-1.5 min-w-0">
+            {% if message.source.thumbnail_url %}
+            <img src="{{ message.source.thumbnail_url }}" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-8 h-[18px] rounded object-cover flex-shrink-0 bg-stone-100" x-data @error="$el.remove()">
+            {% endif %}
+            <span class="text-[11px] text-stone-500 truncate">{% if message.source.title %}{{ message.source.title }}{% elif message.source.kind == "video" %}YouTube video{% else %}Post{% endif %}</span>
+            {% if message.source.platform == "youtube" %}
+            <a href="{{ message.source.url }}" target="_blank" rel="noopener noreferrer" @click.stop
+               class="text-[11px] font-semibold text-stone-500 underline underline-offset-2 flex-shrink-0">YouTube</a>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <div class="flex items-center gap-2 mt-1.5 text-[11px] text-stone-400">
+            {% if message.reply_count %}
+            <span class="inline-flex items-center gap-1" title="{{ message.reply_count }} repl{{ message.reply_count|pluralize:'y,ies' }}">
+                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 00-4-4H4"/></svg>
+                {{ message.reply_count }}
+            </span>
+            {% endif %}
+            {% if message.sentiment == 'negative' or message.sentiment == 'positive' %}
             {% include "inbox/partials/_sentiment_badge.html" %}
-            <!-- Assignment -->
+            {% endif %}
+            {% if message.status == 'resolved' or message.status == 'archived' %}
+            <span class="badge-pill badge-status-{{ message.status }}">{{ message.get_status_display }}</span>
+            {% endif %}
             {% if message.assigned_to %}
-            <span class="badge-pill" style="background: var(--accent-indigo-soft); color: var(--accent-indigo);">
+            <span class="badge-pill" style="background: var(--accent-indigo-soft); color: var(--accent-indigo);" title="Assigned to {{ message.assigned_to.get_short_name|default:message.assigned_to.email }}">
                 <svg class="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
                 {{ message.assigned_to.get_short_name|default:message.assigned_to.email|truncatechars:10 }}
             </span>
             {% endif %}
-            <!-- SLA -->
+            <span class="truncate">{{ message.social_account.account_name|default:message.social_account.account_handle }}</span>
             {% if sla_config and sla_config.is_active and message.status != 'resolved' and message.status != 'archived' %}
-            <span class="sla-countdown ml-auto"
+            <span class="sla-countdown ml-auto flex-shrink-0"
                   :class="getSlaClass('{{ message.received_at|date:'c' }}')"
                   x-text="formatSla('{{ message.received_at|date:'c' }}')"></span>
             {% endif %}
         </div>
-        {% if message.social_account.platform == "youtube" %}{% include "partials/_youtube_attribution.html" with youtube_account=message.social_account youtube_video_id=message.extra.video_id youtube_compact=True %}{% endif %}
     </div>
 </div>
+{% endwith %}

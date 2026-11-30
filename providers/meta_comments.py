@@ -277,7 +277,10 @@ def _fetch_media(request, platform: str, media_url: str, access_token: str, medi
                 media_url,
                 access_token=access_token,
                 params={
-                    "fields": (f"id,timestamp,permalink,comments.limit({INSTAGRAM_COMMENTS_PER_MEDIA}){{{fields}}}"),
+                    "fields": (
+                        "id,timestamp,permalink,caption,media_type,media_url,thumbnail_url,"
+                        f"comments.limit({INSTAGRAM_COMMENTS_PER_MEDIA}){{{fields}}}"
+                    ),
                     "limit": INSTAGRAM_MEDIA_SCAN_LIMIT,
                     "since": int(media_floor.timestamp()),
                 },
@@ -392,6 +395,11 @@ def _to_message(
             "stored_post_id": media_id,
             "parent_id": parent_id,
             "post_permalink_url": media.get("permalink", ""),
+            # Identify the media in the inbox without another request. A
+            # video's media_url is the video itself, so prefer its thumbnail.
+            "post_caption": media.get("caption", ""),
+            "post_picture_url": media.get("thumbnail_url") or media.get("media_url", ""),
+            "post_media_type": media.get("media_type", ""),
             # The platform user id, matching what the webhook path stores and
             # what FacebookProvider's poll emits. Re-polling a comment the
             # webhook already stored must not rewrite this column.

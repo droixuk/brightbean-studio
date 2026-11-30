@@ -1,8 +1,23 @@
 {% load humanize %}
+{% comment %}
+The conversation rows. Page 1 replaces the list; later pages are appended by
+the "Load more" button, which replaces itself with the next page.
+{% endcomment %}
 {% if inbox_messages %}
 {% for msg in inbox_messages %}
 {% include "inbox/partials/_message_row.html" with message=msg %}
 {% endfor %}
-{% else %}
+{% if next_page %}
+<div id="inbox-load-more" class="px-4 py-3 text-center">
+    <button type="button"
+            hx-get="{% url 'inbox:feed' workspace_id=workspace.id %}?{% if page_query %}{{ page_query }}&{% endif %}page={{ next_page }}"
+            hx-target="#inbox-load-more"
+            hx-swap="outerHTML"
+            class="text-[12px] font-semibold text-stone-500 hover:text-orange-600 px-4 py-1.5 rounded-full border border-stone-200 hover:border-stone-300 bg-white transition-colors cursor-pointer">
+        Load more
+    </button>
+</div>
+{% endif %}
+{% elif page == 1 or not page %}
 {% include "inbox/partials/_empty_state.html" %}
 {% endif %}

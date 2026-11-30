@@ -1,0 +1,62 @@
+{% load humanize %}
+{% comment %}
+A platform message in the conversation. Customers on the left; our own
+account's messages (e.g. a reply typed in YouTube Studio) on the right.
+Context: msg (InboxMessage), outbound (bool), sla_config.
+{% endcomment %}
+{% if outbound %}
+<div class="flex justify-end gap-2.5 items-end" id="thread-msg-{{ msg.id }}">
+    <div class="max-w-[85%] min-w-0">
+        <div class="bg-orange-50 border border-orange-100 rounded-2xl rounded-br-md px-3.5 py-2.5">
+            <p class="text-[13.5px] text-stone-800 leading-relaxed whitespace-pre-wrap break-words">{{ msg.body }}</p>
+        </div>
+        <p class="text-[11px] text-stone-400 mt-1 text-right">
+            {{ msg.social_account.account_name|default:msg.social_account.account_handle }} · Replied on {% if msg.social_account.platform == "youtube" %}YouTube{% else %}{{ msg.social_account.get_platform_display }}{% endif %}
+            · <span title="{{ msg.received_at|date:'N j, Y g:i A' }}">{{ msg.received_at|date:"H:i" }}</span>
+        </p>
+    </div>
+    {% include "partials/_account_avatar.html" with account=msg.social_account %}
+</div>
+{% else %}
+<div class="flex gap-2.5 items-end" id="thread-msg-{{ msg.id }}">
+    {% if msg.sender_avatar_url %}
+    <img src="{{ msg.sender_avatar_url }}" alt="" referrerpolicy="no-referrer" class="w-7 h-7 rounded-full object-cover flex-shrink-0"
+         x-data @error="$el.style.display='none';$el.nextElementSibling.style.display='flex'">
+    <div class="w-7 h-7 rounded-full items-center justify-center text-[11px] font-bold text-stone-500 flex-shrink-0" style="display:none; background: var(--surface-2);">{{ msg.sender_name|cut:"@"|make_list|first|upper }}</div>
+    {% else %}
+    <div class="w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold text-stone-500 flex-shrink-0" style="background: var(--surface-2);">{{ msg.sender_name|cut:"@"|make_list|first|upper }}</div>
+    {% endif %}
+    <div class="max-w-[85%] min-w-0">
+        <div class="bg-white border border-stone-200 rounded-2xl rounded-bl-md px-3.5 py-2.5" style="box-shadow: var(--shadow-xs);">
+            <p class="text-[13.5px] text-stone-800 leading-relaxed whitespace-pre-wrap break-words">{{ msg.body }}</p>
+            {% if msg.extra.is_deleted %}
+            <p class="text-sm text-stone-500">This message was deleted by its sender.</p>
+            {% elif msg.extra.is_unsupported %}
+            <p class="text-sm text-stone-500">This message contains media Instagram cannot provide.</p>
+            {% endif %}
+            {% for attachment in msg.attachments %}
+            <div class="mt-2">
+                {% if not attachment.url %}
+                <p class="text-sm text-stone-500">{{ attachment.type|title }} attachment unavailable.</p>
+                {% elif attachment.type == 'image' %}
+                <a href="{{ attachment.url }}" target="_blank" rel="noopener noreferrer"><img src="{{ attachment.url }}" loading="lazy" referrerpolicy="no-referrer" alt="Incoming image attachment" class="max-h-64 rounded-lg"></a>
+                {% elif attachment.type == 'video' %}
+                <video controls preload="none" class="max-h-64 rounded-lg" src="{{ attachment.url }}">Video attachment unavailable.</video>
+                {% elif attachment.type == 'audio' %}
+                <audio controls preload="none" src="{{ attachment.url }}">Audio attachment unavailable.</audio>
+                {% else %}
+                <a href="{{ attachment.url }}" target="_blank" rel="noopener noreferrer" class="text-sm underline">Open {{ attachment.type }} attachment</a>
+                {% endif %}
+                {% if attachment.url %}<p class="text-xs text-stone-500 mt-1">If the attachment is unavailable, open the conversation in Instagram.</p>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        <div class="flex items-center gap-2 mt-1 text-[11px] text-stone-400">
+            <span class="font-medium text-stone-500">{{ msg.sender_name }}</span>
+            <span title="{{ msg.received_at|date:'N j, Y g:i A' }}">{{ msg.received_at|date:"H:i" }}</span>
+            {% if msg.sentiment == 'negative' or msg.sentiment == 'positive' %}{% include "inbox/partials/_sentiment_badge.html" with message=msg %}{% endif %}
+            {% if msg.status == 'unread' %}<span class="w-1.5 h-1.5 rounded-full" style="background: var(--primary);" title="New"></span>{% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}

@@ -149,7 +149,9 @@ def test_old_video_and_comment_only_video_are_verified_independently_of_analytic
     assert old.youtube_video_checked_at is not None
     assert PostInsightsSnapshot.objects.get(platform_post=old, metric_key="views").value == 0
     assert not InboxMessage.objects.filter(pk=message.pk).exists()
-    provider.get_post_metrics_batch.assert_called_once_with("fictional-access", ["external-video", "old-video"])
+    provider.get_post_metrics_batch.assert_called_once_with(
+        "fictional-access", ["external-video", "old-video"], video_meta={}
+    )
 
 
 def test_deleted_video_removes_copies_but_preserves_original_post_and_upload(channel):
