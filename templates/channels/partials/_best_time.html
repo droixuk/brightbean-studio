@@ -1,0 +1,36 @@
+{% comment %}
+Compact 7x24 best-time heatmap. Context: best_time (best_time_grid result),
+best_time_rows (views._best_time_rows), best_time_top (labels).
+{% endcomment %}
+<div class="px-4 py-3 border-t border-stone-100">
+    <div class="flex flex-wrap items-baseline justify-between gap-2 mb-2">
+        <h3 class="text-xs font-semibold text-stone-700">Best times to post</h3>
+        <span class="text-[11px] text-stone-400">
+            {% if best_time.source == "platform" %}When your followers are online{% else %}From how your past posts did{% endif %}{% if best_time.tz %} · {{ best_time.tz }}{% endif %}
+        </span>
+    </div>
+    <div class="overflow-x-auto">
+        <table class="border-separate" style="border-spacing: 2px;" aria-label="Best times to post by weekday and hour">
+            <tbody>
+                {% for row in best_time_rows %}
+                <tr>
+                    <th scope="row" class="pr-1.5 text-[10px] font-medium text-stone-400 text-right">{{ row.label }}</th>
+                    {% for cell in row.cells %}
+                    <td class="w-3 h-3 sm:w-3.5 sm:h-3.5 rounded-sm {% if cell.level == 4 %}bg-orange-500{% elif cell.level == 3 %}bg-orange-400{% elif cell.level == 2 %}bg-orange-200{% elif cell.level == 1 %}bg-orange-100{% else %}bg-stone-100{% endif %}"
+                        title="{{ row.label }} {{ cell.hour|stringformat:'02d' }}:00"></td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+                <tr>
+                    <th></th>
+                    {% for cell in best_time_rows.0.cells %}
+                    <td class="text-[9px] text-stone-300 text-center">{% if cell.hour|divisibleby:6 %}{{ cell.hour }}{% endif %}</td>
+                    {% endfor %}
+                </tr>
+            </tbody>
+        </table>
+    </div>
+    {% if best_time_top %}
+    <p class="mt-2 text-xs text-stone-500">Strongest: {{ best_time_top|join:", " }}</p>
+    {% endif %}
+</div>

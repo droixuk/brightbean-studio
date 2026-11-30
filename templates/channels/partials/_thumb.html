@@ -1,0 +1,10 @@
+{# Square media thumbnail or a neutral placeholder. Context: thumb (URL or ""), size (Tailwind size class, default w-12 h-12). #}
+{% with box=size|default:"w-12 h-12" %}
+{% if thumb %}
+<img src="{{ thumb }}" alt="" loading="lazy" class="{{ box }} flex-shrink-0 rounded-lg object-cover bg-stone-100">
+{% else %}
+<span class="{{ box }} flex-shrink-0 rounded-lg bg-stone-100 flex items-center justify-center text-stone-300">
+    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="1.8"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h10"/></svg>
+</span>
+{% endif %}
+{% endwith %}

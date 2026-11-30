@@ -1,0 +1,61 @@
+{% comment %}
+Schedule tools for managers: weekly goal, pause queue, copy schedule.
+Each form posts to apps.channels; HTMX swaps the whole #channel-page.
+{% endcomment %}
+<div class="px-4 py-4 border-t border-stone-100 space-y-4">
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <form id="channel-goal" method="post" action="{% url 'channels:save_goal' workspace_id=workspace_id account_id=account.id %}"
+              hx-post="{% url 'channels:save_goal' workspace_id=workspace_id account_id=account.id %}"
+              hx-target="#channel-page" hx-select="#channel-page" hx-swap="outerHTML">
+            {% csrf_token %}
+            <label for="weekly-goal-{{ account.id }}" class="block text-xs font-semibold text-stone-700 mb-1.5">Weekly goal</label>
+            <div class="flex items-center gap-2">
+                <input id="weekly-goal-{{ account.id }}" type="number" name="weekly_post_goal" min="0" max="100" inputmode="numeric"
+                       value="{{ account.weekly_post_goal|default_if_none:'' }}" placeholder="e.g. 5"
+                       class="w-20 text-sm px-2.5 py-1.5 rounded-lg border border-stone-200 outline-none focus:border-orange-400">
+                <span class="text-xs text-stone-400">posts / week</span>
+                <button type="submit" class="ml-auto px-3 py-1.5 text-xs font-semibold text-stone-700 bg-stone-100 rounded-full hover:bg-stone-200 cursor-pointer">Save</button>
+            </div>
+        </form>
+
+        <form method="post" action="{% url 'channels:set_paused' workspace_id=workspace_id account_id=account.id %}"
+              hx-post="{% url 'channels:set_paused' workspace_id=workspace_id account_id=account.id %}"
+              hx-target="#channel-page" hx-select="#channel-page" hx-swap="outerHTML"
+              {% if not account.publishing_paused %}hx-confirm="Pause publishing for this channel? Scheduled posts stay in the queue until you resume."{% endif %}>
+            {% csrf_token %}
+            <input type="hidden" name="paused" value="{% if account.publishing_paused %}0{% else %}1{% endif %}">
+            <span class="block text-xs font-semibold text-stone-700 mb-1.5">Queue</span>
+            <div class="flex items-center gap-3">
+                <button type="submit" role="switch" aria-checked="{% if account.publishing_paused %}false{% else %}true{% endif %}"
+                        class="relative inline-flex h-5 w-9 items-center rounded-full transition-colors cursor-pointer {% if account.publishing_paused %}bg-stone-300{% else %}bg-green-500{% endif %}"
+                        title="{% if account.publishing_paused %}Resume publishing{% else %}Pause publishing{% endif %}">
+                    <span class="inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transform transition-transform {% if account.publishing_paused %}translate-x-[3px]{% else %}translate-x-[18px]{% endif %}"></span>
+                </button>
+                <span class="text-sm text-stone-600">{% if account.publishing_paused %}Paused: nothing publishes{% else %}Publishing on schedule{% endif %}</span>
+            </div>
+        </form>
+    </div>
+
+    <form method="post" action="{% url 'channels:copy_schedule' workspace_id=workspace_id account_id=account.id %}"
+          hx-post="{% url 'channels:copy_schedule' workspace_id=workspace_id account_id=account.id %}"
+          hx-target="#channel-page" hx-select="#channel-page" hx-swap="outerHTML"
+          hx-confirm="Replace this channel's posting slots with a copy of the selected channel's?">
+        {% csrf_token %}
+        <label for="copy-source-{{ account.id }}" class="block text-xs font-semibold text-stone-700 mb-1.5">Copy schedule from…</label>
+        {% if copy_sources %}
+        <div class="flex flex-wrap items-center gap-2">
+            <select id="copy-source-{{ account.id }}" name="source" required
+                    class="flex-1 min-w-0 text-sm px-2.5 py-1.5 rounded-lg border border-stone-200 bg-white outline-none focus:border-orange-400">
+                <option value="">Choose a channel</option>
+                {% for source in copy_sources %}
+                <option value="{{ source.id }}">{{ source.account_name|default:source.account_handle }} ({% if source.platform == "youtube" %}YouTube{% else %}{{ source.get_platform_display }}{% endif %})</option>
+                {% endfor %}
+            </select>
+            <button type="submit" class="px-3 py-1.5 text-xs font-semibold text-orange-700 bg-orange-50 border border-orange-200 rounded-full hover:bg-orange-100 cursor-pointer">Copy</button>
+        </div>
+        <p class="mt-1 text-[11px] text-stone-400">Replaces this channel's slots.</p>
+        {% else %}
+        <p class="text-xs text-stone-400">No other channel in this workspace has posting slots yet.</p>
+        {% endif %}
+    </form>
+</div>

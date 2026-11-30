@@ -1,0 +1,23 @@
+{% comment %}
+Tab bar + the active tab. The whole block is what a tab switch swaps
+(?partial=1), so the active underline always matches the content. Links keep
+a real href so a tab is shareable and works without HTMX.
+{% endcomment %}
+{% load tz %}
+<div id="channel-tab-area">
+    <nav class="flex gap-1 border-b border-stone-200 mb-6 overflow-x-auto" aria-label="Channel sections">
+        {% for tab in tabs %}
+        <a href="{{ page_url }}?tab={{ tab.key }}"
+           hx-get="{{ page_url }}?tab={{ tab.key }}&partial=1"
+           hx-target="#channel-tab-area" hx-swap="outerHTML" hx-push-url="{{ page_url }}?tab={{ tab.key }}"
+           class="px-3 sm:px-4 py-2 text-sm font-medium border-b-2 -mb-px whitespace-nowrap transition-colors inline-flex items-center gap-1.5 {% if tab.key == active_tab %}border-orange-500 text-stone-900{% else %}border-transparent text-stone-500 hover:text-stone-700{% endif %}"
+           {% if tab.key == active_tab %}aria-current="page"{% endif %}>
+            {{ tab.label }}
+            {% if tab.key == "queue" and counts.failed %}<span class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 text-[11px] font-semibold text-red-700 bg-red-100 rounded-full" title="Failed posts">{{ counts.failed }}</span>{% endif %}
+        </a>
+        {% endfor %}
+    </nav>
+    <div id="channel-tab" data-tab="{{ active_tab }}">
+        {% timezone tz_name %}{% include tab_template %}{% endtimezone %}
+    </div>
+</div>

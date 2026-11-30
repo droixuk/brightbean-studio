@@ -385,6 +385,22 @@ def _platform_executor(shared, group_size):
         yield own
 
 
+# Last logged number of due posts held back by a paused channel, so the 15s
+# poll logs a change rather than the same line every tick.
+_last_paused_skip_count = 0
+
+
+def _log_paused_skips(due_qs) -> None:
+    global _last_paused_skip_count
+    count = int(due_qs.filter(social_account__publishing_paused=True).count())
+    if count != _last_paused_skip_count:
+        if count:
+            logger.info("Holding %d due post(s) on paused channels; they stay scheduled until resumed", count)
+        else:
+            logger.info("No due posts held by paused channels")
+        _last_paused_skip_count = count
+
+
 class PublishEngine:
     """Orchestrates the publishing of scheduled posts."""
 
@@ -443,12 +459,19 @@ class PublishEngine:
     def _get_due_platform_posts(self):
         """Find PlatformPosts due for publishing, using Coalesce fallback."""
         now = timezone.now()
-        return list(
+        due = (
             PlatformPost.objects.filter(
                 status=PlatformPost.Status.SCHEDULED,
             )
             .annotate(effective_at=Coalesce("scheduled_at", "post__scheduled_at"))
             .filter(effective_at__lte=now)
+        )
+        _log_paused_skips(due)
+        return list(
+            due
+            # "Pause queue" on the channel page: the account's posts stay
+            # scheduled (not failed) and go out on the first tick after resume.
+            .exclude(social_account__publishing_paused=True)
             # A row parked on a retry backoff is still SCHEDULED with a
             # scheduled_at in the past, so without this it came straight back on
             # the next 15s tick and the whole backoff schedule was dead code —
@@ -606,6 +629,10 @@ class PublishEngine:
 
             if result["success"]:
                 platform_post.platform_post_id = result.get("platform_post_id", "")
+                # Shown as "View on platform" on the channel page. Async
+                # publishes usually have none yet; keep what we had then.
+                if result.get("url"):
+                    platform_post.permalink = str(result["url"])[:1000]
                 response_extra = result.get("response")
                 if isinstance(response_extra, dict) and response_extra:
                     platform_post.platform_extra = {
@@ -1178,6 +1205,7 @@ class PublishEngine:
                 next_retry_at__lte=now,
             )
             .exclude(post__platform_posts__status=PlatformPost.Status.ON_HOLD)
+            .exclude(social_account__publishing_paused=True)
             .select_related("social_account", "post")
         )
 

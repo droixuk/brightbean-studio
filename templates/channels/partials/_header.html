@@ -1,0 +1,71 @@
+{% comment %}
+Channel header: avatar with platform badge, name, @handle, status, timezone
+and the actions. Context: the channel page shell context.
+{% endcomment %}
+{% with name=account.account_name|default:account.account_handle %}
+<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+    <div class="flex items-center gap-4 min-w-0">
+        <span class="relative flex-shrink-0 inline-flex">
+            {% if account.avatar_url %}
+            <img src="{{ account.avatar_url }}" alt="" class="w-14 h-14 rounded-full object-cover ring-2 ring-stone-100 {% if account.needs_reconnect %}grayscale{% endif %}" x-data @error="$el.style.display='none';$el.nextElementSibling.style.display='flex'">
+            <span class="w-14 h-14 rounded-full bg-stone-200 items-center justify-center text-lg font-semibold text-stone-500" style="display:none">{{ name|make_list|first|upper }}</span>
+            {% else %}
+            <span class="w-14 h-14 rounded-full bg-stone-200 flex items-center justify-center text-lg font-semibold text-stone-500">{{ name|make_list|first|upper }}</span>
+            {% endif %}
+            <span class="absolute -bottom-0.5 -right-0.5 w-6 h-6 bg-white rounded-full flex items-center justify-center shadow-sm ring-1 ring-stone-100">
+                {% include "partials/_platform_icon.html" with platform=account.platform size="sm" %}
+            </span>
+        </span>
+        <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+                <h1 class="text-xl font-semibold text-stone-900 truncate">{{ name }}</h1>
+                {% if account.connection_status == "connected" %}
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-green-700 bg-green-50 rounded-full"><span class="w-1.5 h-1.5 rounded-full bg-green-500"></span>Connected</span>
+                {% elif account.connection_status == "token_expiring" %}
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-amber-700 bg-amber-50 rounded-full"><span class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>Expiring</span>
+                {% else %}
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-red-700 bg-red-50 rounded-full"><span class="w-1.5 h-1.5 rounded-full bg-red-500"></span>{{ account.get_connection_status_display }}</span>
+                {% endif %}
+                {% if account.publishing_paused %}
+                <span class="inline-flex items-center px-2 py-0.5 text-[11px] font-semibold text-stone-600 bg-stone-100 rounded-full">Paused</span>
+                {% endif %}
+            </div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-sm text-stone-500">
+                <span>{% if account.platform == "youtube" %}YouTube{% else %}{{ account.get_platform_display }}{% endif %}</span>
+                {% if account.account_handle %}
+                {% if profile_url %}
+                <a href="{{ profile_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-orange-600 truncate">@{{ account.account_handle|cut:"@" }}</a>
+                {% else %}
+                <span class="truncate">@{{ account.account_handle|cut:"@" }}</span>
+                {% endif %}
+                {% elif profile_url %}
+                <a href="{{ profile_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-orange-600">View profile</a>
+                {% endif %}
+                <span class="inline-flex items-center gap-1 text-xs text-stone-400" title="Times on this page are in the workspace timezone">
+                    <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M12 7v5l3 2"/></svg>
+                    {{ tz_name }}
+                </span>
+            </div>
+        </div>
+    </div>
+    <div class="flex items-center gap-2 flex-shrink-0">
+        {% if account.needs_reconnect and can_manage %}
+        <form method="post" action="{% url 'social_accounts:reconnect' workspace_id=workspace_id account_id=account.id %}">
+            {% csrf_token %}
+            <button type="submit" class="inline-flex items-center px-4 py-2 text-sm font-semibold text-orange-700 bg-orange-50 border border-orange-200 rounded-full hover:bg-orange-100 transition-colors cursor-pointer">Reconnect</button>
+        </form>
+        {% endif %}
+        {% if perms.create_posts %}
+        <a href="{{ compose_url }}" class="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-orange-500 rounded-full hover:bg-orange-600 transition-colors">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 5v14m7-7H5"/></svg>
+            Compose
+        </a>
+        {% endif %}
+        {% if can_manage %}
+        <a href="{% url 'social_accounts:list' workspace_id=workspace_id %}" class="w-9 h-9 inline-flex items-center justify-center rounded-full text-stone-500 border border-stone-200 hover:bg-stone-50 hover:text-stone-700 transition-colors" title="Channel settings" aria-label="Channel settings">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><circle cx="12" cy="12" r="3"/></svg>
+        </a>
+        {% endif %}
+    </div>
+</div>
+{% endwith %}
