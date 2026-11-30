@@ -945,7 +945,9 @@ class FacebookProvider(SocialProvider):
             access_token=access_token,
             params={
                 "fields": (
-                    "id,created_time,permalink_url,"
+                    # message/full_picture identify the post in the inbox
+                    # (caption + image) without a second request.
+                    "id,created_time,permalink_url,message,full_picture,"
                     f"comments.limit({FACEBOOK_COMMENTS_PER_POST})"
                     f"{{{FACEBOOK_COMMENT_FIELDS}}}"
                 ),
@@ -1047,6 +1049,8 @@ class FacebookProvider(SocialProvider):
                 "parent_id": str((comment.get("parent") or {}).get("id") or ""),
                 "permalink_url": comment.get("permalink_url", ""),
                 "post_permalink_url": post.get("permalink_url", ""),
+                "post_caption": post.get("message", ""),
+                "post_picture_url": post.get("full_picture", ""),
                 "sender_handle": author_id,
                 "reply_edge": "comment",
                 "source": "poll",

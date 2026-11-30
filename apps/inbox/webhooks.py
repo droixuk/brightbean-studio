@@ -481,14 +481,29 @@ def _create_if_new(
         if related_id:
             defaults["related_post_id"] = related_id
 
-    obj, created = InboxMessage.objects.get_or_create(
-        social_account=account,
-        platform_message_id=platform_message_id,
-        defaults=defaults,
-    )
-    if created:
-        from .tasks import InboxSyncEngine
+    from .tasks import InboxSyncEngine, is_own_message, reopen_thread
+    from .threads import link_to_thread
 
+    outbound = is_own_message(account, platform_message_id, sender_id)
+    if outbound:
+        defaults.update(
+            direction=InboxMessage.Direction.OUTBOUND,
+            status=InboxMessage.Status.RESOLVED,
+            sentiment=InboxMessage.Sentiment.NEUTRAL,
+        )
+
+    with transaction.atomic():
+        obj, created = InboxMessage.objects.get_or_create(
+            social_account=account,
+            platform_message_id=platform_message_id,
+            defaults=defaults,
+        )
+        if not created:
+            return
+        root = link_to_thread(obj)
+        if not outbound and root.pk != obj.pk:
+            reopen_thread(root)
+    if not outbound:
         InboxSyncEngine()._notify_new_message(obj)
 
 
@@ -547,28 +562,12 @@ def _process_youtube_notification(body: bytes):
         "yt": "http://www.youtube.com/xml/schemas/2015",
     }
 
+    # A PubSubHubbub notification announces a new or updated VIDEO, not a
+    # comment. It used to be stored as a fake "comment" row (sender "YouTube",
+    # body = video title); comments arrive through the poll instead, so the
+    # notification is acknowledged and only logged.
     for entry in root.findall("atom:entry", ns):
         video_id = entry.findtext("yt:videoId", default="", namespaces=ns)
         channel_id = entry.findtext("yt:channelId", default="", namespaces=ns)
-        title = entry.findtext("atom:title", default="", namespaces=ns)
-        entry_id = entry.findtext("atom:id", default="", namespaces=ns)
-
-        if not channel_id or not entry_id:
-            continue
-
-        accounts = SocialAccount.objects.filter(
-            account_platform_id=channel_id,
-            platform="youtube",
-            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
-        ).select_related("workspace__organization")
-
-        for account in accounts:
-            _create_if_new(
-                account=account,
-                platform_message_id=entry_id,
-                message_type=InboxMessage.MessageType.COMMENT,
-                sender_name="YouTube",
-                sender_id=channel_id,
-                body=title,
-                extra={"video_id": video_id, "entry_id": entry_id},
-            )
+        if channel_id and video_id:
+            logger.info("YouTube video notification received: channel=%s video=%s", channel_id, video_id)

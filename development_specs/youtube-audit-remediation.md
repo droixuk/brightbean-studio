@@ -92,6 +92,7 @@ retrieval timestamps are distinct from publication time and polling attempts.
 |---|---|
 | Authorization and copied channel profile | Daily compliance check in every status; existing six-hour health checks also use the same verifier |
 | Copied profile/comment refresh | Successful retrieval timestamps; comments due by day 25, profiles refreshed on each successful check |
+| Inbox video titles/thumbnails (`YouTubeVideoMeta`) | Successful retrieval timestamp; refreshed on each successful check from the same `videos.list` request that verifies the video (no extra quota); new videos fetched during inbox sync with at most one `videos.list` call per account per cycle; deleted with the video, after day 29 without refresh, and on purge |
 | Copies still unrefreshed | Delete by day 29; legacy comment `created_at` and profile `connected_at` represent known first retrieval, never publication or a failed poll |
 | Retained videos and lifetime statistics | Verify all retained IDs, including old videos and comment-only IDs, independently of the 90-day analytics cadence cutoff |
 | Deleted video/comment | Remove local copies after confirmed successful existence/retrieval check |

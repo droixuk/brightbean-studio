@@ -1,16 +1,21 @@
-{% load humanize %}
-<div class="flex gap-2.5 items-start">
-    <div class="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold text-white flex-shrink-0" style="background: var(--primary);">
-        {{ reply.author.email|make_list|first|upper }}
-    </div>
-    <div class="flex-1 min-w-0">
-        <div class="bg-white border border-stone-200 rounded-xl rounded-tl-sm px-3.5 py-2.5" style="box-shadow: var(--shadow-xs);">
-            <div class="flex items-center gap-2 mb-1">
-                <span class="text-[12px] font-semibold text-stone-800">{{ reply.author.get_short_name|default:reply.author.email }}</span>
-                <span class="badge-pill" style="background: var(--primary-soft); color: var(--brand-700);">Reply</span>
-                <span class="text-[11px] text-stone-400 ml-auto">{{ reply.sent_at|timesince }} ago</span>
-            </div>
-            <p class="text-[13px] text-stone-700 leading-relaxed whitespace-pre-wrap">{{ reply.body }}</p>
+{% load humanize tz %}
+{% comment %}
+A reply our team sent from the inbox: right-hand bubble under the account it
+was posted as. Also returned on its own by send_reply (appended to the
+thread), together with the feed row out of band.
+{% endcomment %}
+{% with account=reply.inbox_message.social_account %}
+<div class="flex justify-end gap-2.5 items-end" id="thread-reply-{{ reply.id }}">
+    <div class="max-w-[85%] min-w-0">
+        <div class="bg-orange-50 border border-orange-100 rounded-2xl rounded-br-md px-3.5 py-2.5">
+            <p class="text-[13.5px] text-stone-800 leading-relaxed whitespace-pre-wrap break-words">{{ reply.body }}</p>
         </div>
+        <p class="text-[11px] text-stone-400 mt-1 text-right">
+            Sent by {{ reply.author.get_short_name|default:reply.author.email|default:"your team" }}
+            · {% timezone workspace.effective_timezone|default:"UTC" %}<span title="{{ reply.sent_at|date:'N j, Y g:i A' }}">{{ reply.sent_at|date:"H:i" }}</span>{% endtimezone %}
+        </p>
     </div>
+    {% include "partials/_account_avatar.html" with account=account %}
 </div>
+{% endwith %}
+{% if row %}{% include "inbox/partials/_message_row.html" with message=row oob=True %}{% endif %}

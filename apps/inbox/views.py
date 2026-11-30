@@ -34,44 +34,69 @@ from .models import (
     InternalNote,
     SavedReply,
 )
+from .threads import annotate_threads, build_thread, mark_thread_read, message_source, message_sources, thread_root
 
 logger = logging.getLogger(__name__)
 
 MESSAGES_PER_PAGE = 50
 
 
-def _detail_context(workspace, message, *, actor=None):
-    """Build the full context needed for the message detail panel."""
+def _reply_target(root, thread):
+    """The message a reply is sent against.
+
+    A comment thread is answered on its top-level comment (YouTube only
+    accepts replies to a top-level comment; Meta threads under it). A DM
+    conversation is answered against its latest customer message, since
+    Meta's messaging window runs from the customer's last message.
+    """
+    if root.message_type == InboxMessage.MessageType.DM:
+        inbound = [i.obj for i in thread if i.kind == "inbound"]
+        if inbound:
+            return inbound[-1]
+    return root
+
+
+def _row(root):
+    """The feed row for ``root``, annotated like the feed's rows."""
+    row = annotate_threads(
+        InboxMessage.objects.filter(id=root.id).select_related("social_account", "assigned_to")
+    ).first()
+    if row is not None:
+        row.source = message_source(row)
+    return row
+
+
+def _detail_context(workspace, message, *, actor=None, request=None):
+    """Build the full context needed for the conversation panel.
+
+    ``message`` may be any message of a conversation; the panel always shows
+    the whole conversation from its root.
+    """
+    root = thread_root(message)
     sla_config = InboxSLAConfig.objects.filter(workspace=workspace, is_active=True).first()
     saved_replies = SavedReply.objects.for_workspace(workspace.id)
     team_members = WorkspaceMembership.objects.filter(
         workspace=workspace,
     ).select_related("user")
-    replies = list(message.replies.select_related("author"))
-    notes = list(message.internal_notes.select_related("author"))
-    # Sent replies sit in the chronological thread; drafts (and failed
-    # sends awaiting a retry) are pending work, surfaced by the composer.
-    sent_replies = [r for r in replies if r.status == InboxReply.Status.SENT]
-    draft_replies = [r for r in replies if r.status != InboxReply.Status.SENT]
-    thread = sorted(
-        [("reply", r, r.sent_at or r.created_at) for r in sent_replies] + [("note", n, n.created_at) for n in notes],
-        key=lambda x: x[2],
-    )
-    child_messages = InboxMessage.objects.filter(parent_message=message).select_related("social_account")
+    thread = build_thread(root)
+    draft_replies = [i.obj for i in thread if i.kind == "draft"]
+    reply_target = _reply_target(root, thread)
     return {
         "workspace": workspace,
-        "message": message,
+        "message": root,
         "thread": thread,
         "draft_replies": draft_replies,
-        "child_messages": child_messages,
+        "reply_target": reply_target,
+        "source": message_source(root),
+        # Re-rendered out of band so the list row reflects the panel's change.
+        "row": _row(root) if request is not None and getattr(request, "htmx", False) else None,
         "sla_config": sla_config,
         "saved_replies": saved_replies,
         "team_members": team_members,
         "reply_form": ReplyForm(),
         "note_form": InternalNoteForm(),
         "status_choices": InboxMessage.Status.choices,
-        "attachments": message.attachments,
-        "reply_eligibility": inbox_services.reply_eligibility(message, origin="web_inbox", actor=actor),
+        "reply_eligibility": inbox_services.reply_eligibility(reply_target, origin="web_inbox", actor=actor),
     }
 
 
@@ -92,59 +117,109 @@ def _get_workspace(request, workspace_id):
 # --- Main Feed ---
 
 
-@login_required
-@require_permission("use_inbox")
-def inbox_feed(request, workspace_id):
-    """Main inbox feed with filtering, pagination, and split-panel layout."""
-    workspace = _get_workspace(request, workspace_id)
-
-    qs = InboxMessage.objects.for_workspace(workspace.id).select_related("social_account", "assigned_to")
+def _filtered_threads(request, workspace, params):
+    """Conversation roots matching the feed's view and filters, newest activity first."""
+    qs = InboxMessage.objects.for_workspace(workspace.id).filter(parent_message__isnull=True)
 
     # View shortcuts
-    view = request.GET.get("view", "all")
+    view = params.get("view", "all")
     if view == "mine":
         qs = qs.filter(assigned_to=request.user)
     elif view == "unassigned":
         qs = qs.filter(assigned_to__isnull=True)
 
-    # Filters
-    platforms = request.GET.getlist("platform")
+    platforms = [p for p in params.getlist("platform") if p]
     if platforms:
         qs = qs.filter(social_account__platform__in=platforms)
 
-    accounts = request.GET.getlist("account")
+    accounts = [a for a in params.getlist("account") if a]
     if accounts:
         qs = qs.filter(social_account_id__in=accounts)
 
-    types = request.GET.getlist("type")
+    types = [t for t in params.getlist("type") if t]
     if types:
         qs = qs.filter(message_type__in=types)
 
-    statuses = request.GET.getlist("status")
+    statuses = [s for s in params.getlist("status") if s]
     if statuses:
-        qs = qs.filter(status__in=statuses)
+        if "unread" in statuses:
+            # A conversation is unread when any message in it is.
+            unread_roots = InboxMessage.objects.filter(
+                workspace=workspace, status=InboxMessage.Status.UNREAD, parent_message__isnull=False
+            ).values("parent_message_id")
+            qs = qs.filter(Q(status__in=statuses) | Q(id__in=unread_roots))
+        else:
+            qs = qs.filter(status__in=statuses)
 
-    assigned = request.GET.get("assigned")
+    assigned = params.get("assigned")
     if assigned:
         qs = qs.filter(assigned_to__isnull=True) if assigned == "unassigned" else qs.filter(assigned_to_id=assigned)
 
-    sentiments = request.GET.getlist("sentiment")
+    sentiments = [s for s in params.getlist("sentiment") if s]
     if sentiments:
         qs = qs.filter(sentiment__in=sentiments)
 
-    date_from = request.GET.get("date_from")
+    date_from = params.get("date_from")
     if date_from:
         qs = qs.filter(received_at__date__gte=date_from)
 
-    date_to = request.GET.get("date_to")
+    date_to = params.get("date_to")
     if date_to:
         qs = qs.filter(received_at__date__lte=date_to)
 
-    q = request.GET.get("q", "").strip()
+    q = params.get("q", "").strip()
     if q:
-        qs = qs.filter(Q(body__icontains=q) | Q(sender_name__icontains=q) | Q(sender_handle__icontains=q))
+        # Search the whole conversation, not just its first message.
+        matching_children = InboxMessage.objects.filter(
+            Q(body__icontains=q) | Q(sender_name__icontains=q) | Q(sender_handle__icontains=q),
+            workspace=workspace,
+            parent_message__isnull=False,
+        ).values("parent_message_id")
+        qs = qs.filter(
+            Q(body__icontains=q)
+            | Q(sender_name__icontains=q)
+            | Q(sender_handle__icontains=q)
+            | Q(id__in=matching_children)
+        )
 
-    messages = qs[:MESSAGES_PER_PAGE]
+    active_filters = {
+        "platform": platforms,
+        "account": accounts,
+        "type": types,
+        "status": statuses,
+        "assigned": assigned,
+        "sentiment": sentiments,
+        "date_from": date_from,
+        "date_to": date_to,
+        "q": q,
+    }
+    return annotate_threads(qs.select_related("social_account", "assigned_to")), view, active_filters
+
+
+def _page(qs, params):
+    """One page of conversations plus the next page number (None on the last page)."""
+    try:
+        page = max(1, int(params.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+    start = (page - 1) * MESSAGES_PER_PAGE
+    rows = list(qs[start : start + MESSAGES_PER_PAGE + 1])
+    next_page = page + 1 if len(rows) > MESSAGES_PER_PAGE else None
+    rows = rows[:MESSAGES_PER_PAGE]
+    sources = message_sources(rows)
+    for row in rows:
+        row.source = sources.get(row.id)
+    return rows, page, next_page
+
+
+@login_required
+@require_permission("use_inbox")
+def inbox_feed(request, workspace_id):
+    """Conversation feed with filtering, paging, and split-panel layout."""
+    workspace = _get_workspace(request, workspace_id)
+
+    qs, view, active_filters = _filtered_threads(request, workspace, request.GET)
+    rows, page, next_page = _page(qs, request.GET)
 
     # SLA config for countdown display
     sla_config = InboxSLAConfig.objects.filter(workspace=workspace, is_active=True).first()
@@ -159,25 +234,25 @@ def inbox_feed(request, workspace_id):
         workspace=workspace,
         connection_status=SocialAccount.ConnectionStatus.CONNECTED,
     )
+    platform_options = sorted(
+        {(a.platform, "YouTube" if a.platform == "youtube" else a.get_platform_display()) for a in social_accounts},
+        key=lambda p: p[1],
+    )
 
+    query = request.GET.copy()
+    query.pop("page", None)
     context = {
         "workspace": workspace,
-        "inbox_messages": messages,
+        "inbox_messages": rows,
+        "page": page,
+        "next_page": next_page,
+        "page_query": query.urlencode(),
         "sla_config": sla_config,
         "team_members": team_members,
         "social_accounts": social_accounts,
+        "platform_options": platform_options,
         "current_view": view,
-        "active_filters": {
-            "platform": platforms,
-            "account": accounts,
-            "type": types,
-            "status": statuses,
-            "assigned": assigned,
-            "sentiment": sentiments,
-            "date_from": date_from,
-            "date_to": date_to,
-            "q": q,
-        },
+        "active_filters": active_filters,
     }
 
     if request.htmx:
@@ -199,12 +274,11 @@ def message_detail(request, workspace_id, message_id):
         workspace=workspace,
     )
 
-    # Mark as read → open
-    if message.status == InboxMessage.Status.UNREAD:
-        message.status = InboxMessage.Status.OPEN
-        message.save(update_fields=["status"])
+    root = thread_root(message)
+    if mark_thread_read(root):
+        root.refresh_from_db()
 
-    context = _detail_context(workspace, message, actor=request.user)
+    context = _detail_context(workspace, root, actor=request.user, request=request)
 
     if request.htmx:
         return render(request, "inbox/partials/_message_panel.html", context)
@@ -258,7 +332,13 @@ def send_reply(request, workspace_id, message_id):
         response["HX-Reply-Failed"] = "1"
         return response
 
-    context = {"reply": reply, "workspace": workspace, "message": message}
+    root = thread_root(message)
+    context = {
+        "reply": reply,
+        "workspace": workspace,
+        "message": root,
+        "row": _row(root) if request.htmx else None,
+    }
     return render(request, "inbox/partials/_reply_item.html", context)
 
 
@@ -285,7 +365,9 @@ def save_reply_draft(request, workspace_id, message_id):
 
     message.refresh_from_db()
     return render(
-        request, "inbox/partials/_message_panel.html", _detail_context(workspace, message, actor=request.user)
+        request,
+        "inbox/partials/_message_panel.html",
+        _detail_context(workspace, message, actor=request.user, request=request),
     )
 
 
@@ -311,7 +393,9 @@ def send_reply_draft(request, workspace_id, reply_id):
 
     message.refresh_from_db()
     panel = render(
-        request, "inbox/partials/_message_panel.html", _detail_context(workspace, message, actor=request.user)
+        request,
+        "inbox/partials/_message_panel.html",
+        _detail_context(workspace, message, actor=request.user, request=request),
     )
     if failed:
         panel["HX-Reply-Failed"] = "1"
@@ -334,7 +418,9 @@ def discard_reply_draft(request, workspace_id, reply_id):
 
     message.refresh_from_db()
     return render(
-        request, "inbox/partials/_message_panel.html", _detail_context(workspace, message, actor=request.user)
+        request,
+        "inbox/partials/_message_panel.html",
+        _detail_context(workspace, message, actor=request.user, request=request),
     )
 
 
@@ -378,6 +464,7 @@ def assign_message(request, workspace_id, message_id):
     if not form.is_valid():
         return HttpResponse("Invalid assignment.", status=400)
 
+    message = thread_root(message)
     assigned_to_id = form.cleaned_data.get("assigned_to")
     if assigned_to_id:
         # Verify the user is a workspace member
@@ -407,7 +494,7 @@ def assign_message(request, workspace_id, message_id):
             },
         )
 
-    context = _detail_context(workspace, message, actor=request.user)
+    context = _detail_context(workspace, message, actor=request.user, request=request)
     return render(request, "inbox/partials/_message_panel.html", context)
 
 
@@ -426,10 +513,13 @@ def change_status(request, workspace_id, message_id):
     if not form.is_valid():
         return HttpResponse("Invalid status.", status=400)
 
+    message = thread_root(message)
     message.status = form.cleaned_data["status"]
     message.save(update_fields=["status"])
+    if message.status != InboxMessage.Status.UNREAD:
+        mark_thread_read(message)
 
-    context = _detail_context(workspace, message, actor=request.user)
+    context = _detail_context(workspace, message, actor=request.user, request=request)
     return render(request, "inbox/partials/_message_panel.html", context)
 
 
@@ -475,24 +565,41 @@ def bulk_action(request, workspace_id):
     value = form.cleaned_data.get("value", "")
 
     qs = InboxMessage.objects.filter(id__in=message_ids, workspace=workspace)
+    # Rows in the feed are conversations; read/resolve/archive covers their replies.
+    thread = InboxMessage.objects.filter(
+        Q(id__in=message_ids) | Q(parent_message_id__in=message_ids), workspace=workspace
+    )
 
     if action == "mark_read":
-        qs.filter(status=InboxMessage.Status.UNREAD).update(status=InboxMessage.Status.OPEN)
+        thread.filter(status=InboxMessage.Status.UNREAD).update(status=InboxMessage.Status.OPEN)
     elif action == "resolve":
         qs.exclude(status=InboxMessage.Status.ARCHIVED).update(status=InboxMessage.Status.RESOLVED)
+        thread.filter(status=InboxMessage.Status.UNREAD).update(status=InboxMessage.Status.OPEN)
     elif action == "archive":
         qs.update(status=InboxMessage.Status.ARCHIVED)
+        thread.filter(status=InboxMessage.Status.UNREAD).update(status=InboxMessage.Status.OPEN)
     elif action == "assign" and value:
         membership = WorkspaceMembership.objects.filter(workspace=workspace, user_id=value).first()
         if membership:
             qs.update(assigned_to=membership.user)
 
-    # Re-fetch and return updated list
-    messages = InboxMessage.objects.for_workspace(workspace.id).select_related("social_account", "assigned_to")[
-        :MESSAGES_PER_PAGE
-    ]
-
-    context = {"workspace": workspace, "inbox_messages": messages}
+    # Re-render the list with the filters the user is looking at (sent along
+    # with the action), not an unfiltered first page.
+    rows_qs, view, active_filters = _filtered_threads(request, workspace, request.POST)
+    rows, page, next_page = _page(rows_qs, {"page": 1})
+    query = request.POST.copy()
+    for key in ("message_ids", "action", "value", "csrfmiddlewaretoken", "page"):
+        query.pop(key, None)
+    context = {
+        "workspace": workspace,
+        "inbox_messages": rows,
+        "page": page,
+        "next_page": next_page,
+        "page_query": query.urlencode(),
+        "sla_config": InboxSLAConfig.objects.filter(workspace=workspace, is_active=True).first(),
+        "current_view": view,
+        "active_filters": active_filters,
+    }
     return render(request, "inbox/partials/_message_list.html", context)
 
 

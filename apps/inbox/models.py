@@ -4,6 +4,8 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models import F, Q
+from django.db.models.fields.json import KT
 
 from apps.common.managers import WorkspaceScopedManager
 
@@ -31,6 +33,10 @@ class InboxMessage(models.Model):
     class SentimentSource(models.TextChoices):
         AUTO = "auto", "Auto"
         MANUAL = "manual", "Manual"
+
+    class Direction(models.TextChoices):
+        INBOUND = "inbound", "Inbound"
+        OUTBOUND = "outbound", "Outbound"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     workspace = models.ForeignKey(
@@ -78,6 +84,22 @@ class InboxMessage(models.Model):
         blank=True,
         related_name="assigned_inbox_messages",
     )
+    # Who wrote it: a customer (inbound) or our own connected account
+    # (outbound — e.g. a reply the team posted in YouTube Studio, or the copy
+    # of a Brightbean reply the platform hands back on the next poll).
+    # Outbound rows never notify, never start an SLA clock and are stored
+    # resolved.
+    direction = models.CharField(
+        max_length=10,
+        choices=Direction.choices,
+        default=Direction.INBOUND,
+        db_index=True,
+    )
+    # The THREAD ROOT, not the immediate parent: every non-root row of a
+    # conversation points straight at its root (YouTube/Meta: the top-level
+    # comment; DMs: the earliest stored message of the conversation). Roots
+    # are NULL. A reply whose root is not stored yet stays NULL until the
+    # root arrives and adopts it — see ``apps.inbox.threads``.
     parent_message = models.ForeignKey(
         "self",
         on_delete=models.CASCADE,
@@ -85,6 +107,10 @@ class InboxMessage(models.Model):
         blank=True,
         related_name="thread_replies",
     )
+    # Maintained on ROOT rows only: the newest activity anywhere in the thread
+    # (root/children ``received_at``, sent InboxReply ``sent_at``). NULL on
+    # non-root rows. The feed orders by it.
+    last_activity_at = models.DateTimeField(null=True, blank=True, db_index=True)
     related_post = models.ForeignKey(
         "composer.PlatformPost",
         on_delete=models.SET_NULL,
@@ -115,6 +141,17 @@ class InboxMessage(models.Model):
                 fields=["workspace", "social_account", "-received_at"],
                 name="inbox_msg_ws_account_recv",
             ),
+            # The threaded feed: roots of a workspace, newest activity first.
+            models.Index(
+                F("workspace"),
+                F("last_activity_at").desc(nulls_last=True),
+                name="inbox_msg_ws_root_activity",
+                condition=Q(parent_message__isnull=True),
+            ),
+            # Thread linking looks rows up by the platform parent / conversation
+            # they name (and ``_stored_reply_counts`` counts by parent).
+            models.Index(F("social_account"), KT("extra__parent_id"), name="inbox_msg_account_parent_id"),
+            models.Index(F("social_account"), KT("extra__conversation_id"), name="inbox_msg_account_conv_id"),
         ]
 
     def __str__(self):
@@ -123,6 +160,14 @@ class InboxMessage(models.Model):
     @property
     def platform(self):
         return self.social_account.platform
+
+    @property
+    def is_outbound(self) -> bool:
+        return self.direction == self.Direction.OUTBOUND
+
+    @property
+    def is_thread_root(self) -> bool:
+        return self.parent_message_id is None
 
     @property
     def attachments(self):
@@ -157,7 +202,7 @@ class InboxReply(models.Model):
         default=Status.DRAFT,
         db_index=True,
     )
-    platform_reply_id = models.CharField(max_length=255, blank=True, default="")
+    platform_reply_id = models.CharField(max_length=255, blank=True, default="", db_index=True)
     send_error = models.TextField(blank=True, default="")
     # ``sent_at`` is null until the reply is actually delivered to the platform;
     # a row now exists in ``draft``/``failed`` states before any send happens.
@@ -195,6 +240,60 @@ class InternalNote(models.Model):
 
     def __str__(self):
         return f"Note by {self.author} on {self.created_at:%Y-%m-%d %H:%M}"
+
+
+class YouTubeVideoMeta(models.Model):
+    """Title and thumbnail of a video the inbox holds comments for.
+
+    A copy of YouTube API data, so it is subject to the same retention as the
+    comments themselves (``apps.social_accounts.youtube_compliance``):
+    ``api_refreshed_at`` is the last *successful* retrieval, refreshed by the
+    daily compliance check, deleted after ``DELETE_DAYS`` without a refresh,
+    deleted when the video no longer exists and purged with the connection
+    (FK cascade).
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount",
+        on_delete=models.CASCADE,
+        related_name="youtube_video_meta",
+    )
+    video_id = models.CharField(max_length=64)
+    title = models.CharField(max_length=500, blank=True, default="")
+    thumbnail_url = models.URLField(max_length=2000, blank=True, default="")
+    api_refreshed_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        db_table = "inbox_youtube_video_meta"
+        constraints = [
+            models.UniqueConstraint(fields=["social_account", "video_id"], name="inbox_ytmeta_account_video_uniq"),
+        ]
+
+    def __str__(self):
+        return f"{self.video_id}: {self.title}"
+
+    @classmethod
+    def store(cls, account, snippets: dict, now) -> None:
+        """Upsert ``{video_id: {"title", "thumbnail_url"}}`` as successfully retrieved at ``now``."""
+        rows = [
+            YouTubeVideoMeta(
+                social_account=account,
+                video_id=str(video_id)[:64],
+                title=str((data or {}).get("title") or "")[:500],
+                thumbnail_url=str((data or {}).get("thumbnail_url") or "")[:2000],
+                api_refreshed_at=now,
+            )
+            for video_id, data in snippets.items()
+            if video_id
+        ]
+        if rows:
+            YouTubeVideoMeta.objects.bulk_create(
+                rows,
+                update_conflicts=True,
+                unique_fields=["social_account", "video_id"],
+                update_fields=["title", "thumbnail_url", "api_refreshed_at"],
+            )
 
 
 class SavedReply(models.Model):

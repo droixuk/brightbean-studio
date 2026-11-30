@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from .base import SocialProvider
 from .exceptions import APIError, OAuthError, PublishError
+from .text import html_to_text
 from .types import (
     AccountProfile,
     AuthType,
@@ -550,10 +551,8 @@ class MastodonProvider(SocialProvider):
             account = notif.get("account", {})
             status = notif.get("status", {})
             text = status.get("content", "") if status else ""
-            # Strip HTML tags for plain text
-            import re
-
-            text = re.sub(r"<[^>]+>", "", text)
+            # Statuses are HTML: drop the tags, keep line breaks, decode entities.
+            text = html_to_text(text, is_html=True)
 
             created = notif.get("created_at", "")
             try:

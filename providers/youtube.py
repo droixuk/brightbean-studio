@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import logging
 import os
 from collections.abc import Callable, Mapping
@@ -19,6 +20,7 @@ from .google_errors import (
     google_error_reasons,
     next_google_quota_reset,
 )
+from .text import html_to_text
 from .types import (
     AccountMetrics,
     AccountProfile,
@@ -113,6 +115,17 @@ def _quota_scope_for(url: str) -> str:
     if urlsplit(url).path.rstrip("/") == _VIDEOS_INSERT_PATH:
         return "upload"
     return "data"
+
+
+def comment_text(snippet: dict) -> str:
+    """A comment's text as the author typed it.
+
+    ``textOriginal`` when YouTube returns it (only guaranteed for the
+    channel's own comments), else ``textDisplay`` — plain text when asked for
+    with ``textFormat=plainText``. ``html_to_text`` is the safety net for a
+    response that still carries HTML or entities.
+    """
+    return html_to_text(snippet.get("textOriginal") or snippet.get("textDisplay") or "")
 
 
 class YouTubeMessageBatch(list[InboxMessage]):
@@ -532,6 +545,9 @@ class YouTubeProvider(SocialProvider):
                 "allThreadsRelatedToChannelId": channel_id,
                 "maxResults": 100,
                 "order": "time",
+                # Without it bodies arrive as HTML (escaped entities, <br>,
+                # <a> tags) and the inbox shows "&#39;" to the team.
+                "textFormat": "plainText",
             }
             if page_token:
                 params["pageToken"] = page_token
@@ -575,19 +591,7 @@ class YouTubeProvider(SocialProvider):
 
                 if not since or published >= since:
                     messages.append(
-                        InboxMessage(
-                            platform_message_id=top_comment_id,
-                            sender_id=top_snippet.get("authorChannelId", {}).get("value", ""),
-                            sender_name=top_snippet.get("authorDisplayName", ""),
-                            text=top_snippet.get("textDisplay", ""),
-                            timestamp=published,
-                            message_type="comment",
-                            extra={
-                                "video_id": video_id,
-                                "comment_id": top_comment_id,
-                                "sender_avatar_url": top_snippet.get("authorProfileImageUrl", ""),
-                            },
-                        )
+                        self._comment_message(top_comment_id, top_snippet, published, video_id=video_id, parent_id="")
                     )
 
                 # YouTube embeds only a subset for threads with many replies.
@@ -604,19 +608,8 @@ class YouTubeProvider(SocialProvider):
                     if since and r_published < since:
                         continue
                     messages.append(
-                        InboxMessage(
-                            platform_message_id=reply["id"],
-                            sender_id=r_snippet.get("authorChannelId", {}).get("value", ""),
-                            sender_name=r_snippet.get("authorDisplayName", ""),
-                            text=r_snippet.get("textDisplay", ""),
-                            timestamp=r_published,
-                            message_type="comment",
-                            extra={
-                                "video_id": video_id,
-                                "comment_id": reply["id"],
-                                "parent_id": top_comment_id,
-                                "sender_avatar_url": r_snippet.get("authorProfileImageUrl", ""),
-                            },
+                        self._comment_message(
+                            reply["id"], r_snippet, r_published, video_id=video_id, parent_id=top_comment_id
                         )
                     )
 
@@ -646,6 +639,39 @@ class YouTubeProvider(SocialProvider):
 
         return YouTubeMessageBatch(messages, continuation)
 
+    @staticmethod
+    def _comment_message(
+        comment_id: str, snippet: dict, published: datetime, *, video_id: str, parent_id: str
+    ) -> InboxMessage:
+        """One comment resource as an inbox message.
+
+        ``post_id`` repeats the video id so ``resolve_related_posts`` links
+        comments on videos published from Brightbean. ``sender_handle`` is the
+        display name (YouTube's ``@handle``), not the opaque channel id, which
+        is kept as ``author_channel_id``.
+        """
+        author_channel_id = (snippet.get("authorChannelId") or {}).get("value", "")
+        display_name = snippet.get("authorDisplayName", "")
+        extra = {
+            "video_id": video_id,
+            "post_id": video_id,
+            "comment_id": comment_id,
+            "author_channel_id": author_channel_id,
+            "sender_handle": display_name or author_channel_id,
+            "sender_avatar_url": snippet.get("authorProfileImageUrl", ""),
+        }
+        if parent_id:
+            extra["parent_id"] = parent_id
+        return InboxMessage(
+            platform_message_id=comment_id,
+            sender_id=author_channel_id,
+            sender_name=display_name,
+            text=comment_text(snippet),
+            timestamp=published,
+            message_type="comment",
+            extra=extra,
+        )
+
     def _all_comment_replies(self, access_token: str, parent_id: str) -> list[dict]:
         """Fetch every reply when ``commentThreads.list`` embeds only a subset.
 
@@ -655,7 +681,7 @@ class YouTubeProvider(SocialProvider):
         replies: list[dict] = []
         page_token: str | None = None
         while True:
-            params = {"part": "snippet", "parentId": parent_id, "maxResults": 100}
+            params = {"part": "snippet", "parentId": parent_id, "maxResults": 100, "textFormat": "plainText"}
             if page_token:
                 params["pageToken"] = page_token
             self.last_call_quota_units += 1
@@ -666,8 +692,14 @@ class YouTubeProvider(SocialProvider):
                 return replies
 
     def reply_to_comment(self, access_token: str, comment_id: str, text: str, extra: dict | None = None) -> ReplyResult:
-        """Reply to a comment. YouTube answers on the comments endpoint, so this is the same call."""
-        return self.reply_to_message(access_token, comment_id, text, extra)
+        """Reply to a comment. YouTube answers on the comments endpoint, so this is the same call.
+
+        YouTube threads one level deep: a reply can only be posted under a
+        TOP-LEVEL comment. Answering a reply therefore targets its parent,
+        the thread's top-level comment.
+        """
+        parent_id = str((extra or {}).get("parent_id") or "")
+        return self.reply_to_message(access_token, parent_id or comment_id, text, extra)
 
     def reply_to_message(
         self,
@@ -775,8 +807,15 @@ class YouTubeProvider(SocialProvider):
         """
         return self.get_post_metrics_batch(access_token, [post_id]).get(post_id, PostMetrics())
 
-    def get_post_metrics_batch(self, access_token: str, post_ids: list[str]) -> dict[str, PostMetrics]:
+    def get_post_metrics_batch(
+        self, access_token: str, post_ids: list[str], *, video_meta: dict[str, dict] | None = None
+    ) -> dict[str, PostMetrics]:
         """Per-video counts for many videos, 50 ids per request.
+
+        ``video_meta``, when given, is filled with ``{video_id: {"title",
+        "thumbnail_url"}}`` from the same requests: ``part=snippet`` rides
+        along for free, because ``videos.list`` costs 1 unit whatever parts
+        it returns.
 
         ``videos.list`` charges 1 quota unit whether it is asked for one id or
         fifty, so asking one at a time spent 50x the quota it needed to. That
@@ -797,14 +836,55 @@ class YouTubeProvider(SocialProvider):
                 "GET",
                 f"{API_BASE}/videos",
                 access_token=access_token,
-                params={"part": "statistics", "id": ",".join(chunk)},
+                params={
+                    "part": "snippet,statistics" if video_meta is not None else "statistics",
+                    "id": ",".join(chunk),
+                },
             )
             for item in resp.json().get("items", []) or []:
                 video_id = item.get("id")
                 if not video_id:
                     continue
                 result[video_id] = self._post_metrics_from_statistics(item.get("statistics", {}) or {})
+                if video_meta is not None:
+                    video_meta[video_id] = self._video_meta_from_snippet(item.get("snippet") or {})
         return result
+
+    def get_video_snippets(self, access_token: str, video_ids: list[str]) -> dict[str, dict]:
+        """Title and thumbnail for up to 50 videos in ONE ``videos.list`` call (1 unit).
+
+        Ids beyond the first 50 are ignored: the caller bounds what it asks
+        for so a poll never spends more than one unit here. Videos the API
+        omits are absent from the result.
+        """
+        ids = [v for v in video_ids if v][:_DATA_API_VIDEO_ID_CHUNK]
+        if not ids:
+            return {}
+        self.last_call_quota_units += 1
+        resp = self._request(
+            "GET",
+            f"{API_BASE}/videos",
+            access_token=access_token,
+            params={"part": "snippet", "id": ",".join(ids)},
+        )
+        return {
+            item["id"]: self._video_meta_from_snippet(item.get("snippet") or {})
+            for item in resp.json().get("items", []) or []
+            if item.get("id")
+        }
+
+    @staticmethod
+    def _video_meta_from_snippet(snippet: dict) -> dict:
+        thumbnails = snippet.get("thumbnails") or {}
+        thumb = next(
+            (
+                (thumbnails.get(size) or {}).get("url")
+                for size in ("medium", "high", "default")
+                if (thumbnails.get(size) or {}).get("url")
+            ),
+            "",
+        )
+        return {"title": html.unescape(snippet.get("title") or ""), "thumbnail_url": thumb or ""}
 
     @staticmethod
     def _post_metrics_from_statistics(stats: dict) -> PostMetrics:

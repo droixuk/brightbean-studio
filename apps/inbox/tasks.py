@@ -22,8 +22,9 @@ from providers import get_provider
 from providers.exceptions import ProviderError, QuotaExceededError, TokenExpiredError
 from providers.google_errors import google_error_reasons
 
-from .models import InboxMessage, InboxSLAConfig
+from .models import InboxMessage, InboxReply, InboxSLAConfig
 from .sentiment import analyze_sentiment
+from .threads import link_to_thread, platform_parent_id
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,10 @@ _DEEP_SWEEP_PLATFORMS = ("youtube",)
 # One, because accounts can come due together and a cycle that swept all of
 # them would spend in one pass what the routine early exit saves over a week.
 _DEEP_SWEEPS_PER_CYCLE = 1
+
+# Upper bound on new video ids whose title/thumbnail one poll may fetch: one
+# ``videos.list`` page, i.e. one quota unit per account per cycle at most.
+YOUTUBE_VIDEO_META_PER_SYNC = 50
 
 
 def _provider_failure_details(exc: Exception) -> tuple[int | None, str]:
@@ -186,6 +191,51 @@ def resolve_related_posts(account, messages) -> dict[str, Any]:
             platform_post_id__in=post_ids,
         ).values_list("platform_post_id", "id")
     }
+
+
+def is_own_message(account, platform_message_id: str, author_id: str = "", *, sent_reply_ids=None) -> bool:
+    """Whether the connected account itself wrote this message.
+
+    YouTube reports the author's channel id, which equals the stored channel
+    id for the channel's own comments (team replies typed in YouTube Studio).
+    On every platform, the copy of a reply sent from Brightbean carries the id
+    the platform returned when we sent it.
+
+    ``sent_reply_ids`` is a precomputed set of those ids (see
+    ``sent_reply_ids_for``), sparing one query per message in a poll.
+    """
+    if account.platform == "youtube" and author_id and str(author_id) == str(account.account_platform_id or ""):
+        return True
+    if not platform_message_id:
+        return False
+    if sent_reply_ids is not None:
+        return str(platform_message_id) in sent_reply_ids
+    return InboxReply.objects.filter(
+        inbox_message__social_account=account,
+        platform_reply_id=str(platform_message_id),
+        status=InboxReply.Status.SENT,
+    ).exists()
+
+
+def sent_reply_ids_for(account, platform_message_ids) -> set[str]:
+    """Which of ``platform_message_ids`` are replies this account sent from Brightbean."""
+    ids = [str(pmid) for pmid in platform_message_ids if pmid]
+    if not ids:
+        return set()
+    return set(
+        InboxReply.objects.filter(
+            inbox_message__social_account=account,
+            status=InboxReply.Status.SENT,
+            platform_reply_id__in=ids,
+        ).values_list("platform_reply_id", flat=True)
+    )
+
+
+def reopen_thread(root: InboxMessage) -> None:
+    """Bring a resolved/archived thread back to OPEN (a customer wrote again)."""
+    InboxMessage.objects.filter(
+        pk=root.pk, status__in=[InboxMessage.Status.RESOLVED, InboxMessage.Status.ARCHIVED]
+    ).update(status=InboxMessage.Status.OPEN)
 
 
 class InboxSyncEngine:
@@ -454,6 +504,7 @@ class InboxSyncEngine:
             logger.info("YouTube inbox poll completed for account %s: %s messages", account.id, len(messages))
 
         related_posts = resolve_related_posts(account, messages)
+        own_reply_ids = sent_reply_ids_for(account, [msg.platform_message_id for msg in messages])
 
         for msg in messages:
             # Suppress notifications for the historical backlog pulled the first
@@ -468,7 +519,11 @@ class InboxSyncEngine:
                 msg,
                 notify=notify_new,
                 related_post_id=related_posts.get(_related_post_key(msg.extra)),
+                sent_reply_ids=own_reply_ids,
             )
+
+        if account.platform == "youtube":
+            self._sync_youtube_video_meta(account, provider, messages, spend=spend, quota_cache=quota_cache)
 
         self._mark_polled(
             account,
@@ -478,6 +533,59 @@ class InboxSyncEngine:
             next_page_token=next_page_token,
             instagram_dm_poll_state=getattr(messages, "poll_state", None),
         )
+
+    def _sync_youtube_video_meta(self, account, provider, messages, *, spend=None, quota_cache=None) -> None:
+        """Fetch titles/thumbnails for videos this poll saw for the first time.
+
+        Quota: at most ONE ``videos.list`` call (1 unit, up to 50 ids) per
+        account per cycle, and only when the batch names a video with no
+        stored metadata — so a routine poll of known videos costs nothing
+        extra. The daily compliance check keeps the rows fresh by piggybacking
+        on the ``videos.list`` call it already makes, so this never re-fetches.
+        A video the API does not return simply gets no row; the UI falls back
+        to the public thumbnail URL.
+        """
+        from .models import YouTubeVideoMeta
+
+        fetch = getattr(provider, "get_video_snippets", None)
+        if fetch is None:
+            return
+        video_ids = {str((getattr(m, "extra", None) or {}).get("video_id") or "") for m in messages}
+        video_ids.discard("")
+        if not video_ids:
+            return
+        known = set(
+            YouTubeVideoMeta.objects.filter(social_account=account, video_id__in=video_ids).values_list(
+                "video_id", flat=True
+            )
+        )
+        missing = sorted(video_ids - known)[:YOUTUBE_VIDEO_META_PER_SYNC]
+        if not missing:
+            return
+        if spend is not None:
+            spend[account.platform] = spend.get(account.platform, 0) + 1
+        try:
+            snippets = fetch(account.oauth_access_token, missing)
+        except QuotaExceededError as exc:
+            quota.trip_from_exception(
+                account.platform, quota.credential_key(getattr(provider, "credentials", None)), exc, cache=quota_cache
+            )
+            return
+        except Exception as exc:
+            logger.warning(
+                "YouTube video metadata fetch failed for account %s: error_type=%s", account.id, type(exc).__name__
+            )
+            return
+        if not isinstance(snippets, dict) or not snippets:
+            return
+        with transaction.atomic():
+            if (
+                not SocialAccount.objects.select_for_update()
+                .filter(pk=account.pk, youtube_data_generation=account.youtube_data_generation)
+                .exists()
+            ):
+                return
+            YouTubeVideoMeta.store(account, snippets, timezone.now())
 
     def _record_spend(self, provider, account, spend) -> None:
         """Add what this account's poll cost to the cycle's running total.
@@ -580,17 +688,24 @@ class InboxSyncEngine:
         return messages
 
     @transaction.atomic
-    def _upsert_message(self, account, msg, notify=True, related_post_id=None):
-        """Create or update an inbox message, deduplicating by platform_message_id."""
+    def _upsert_message(self, account, msg, notify=True, related_post_id=None, sent_reply_ids=None):
+        """Create or update an inbox message, deduplicating by platform_message_id.
+
+        Also places the row in its thread (``apps.inbox.threads``), marks the
+        account's own messages outbound — stored resolved, never notified —
+        and reopens a resolved/archived thread when a new inbound reply lands
+        on it, so it resurfaces in the feed.
+        """
+        extra = msg.extra or {}
         defaults = {
             "workspace": account.workspace,
             "sender_name": msg.sender_name,
-            "sender_handle": msg.extra.get("sender_handle", msg.sender_id),
-            "sender_avatar_url": msg.extra.get("sender_avatar_url", ""),
+            "sender_handle": extra.get("sender_handle", msg.sender_id),
+            "sender_avatar_url": extra.get("sender_avatar_url", ""),
             "body": msg.text,
             "message_type": msg.message_type,
             "received_at": msg.timestamp,
-            "extra": msg.extra,
+            "extra": extra,
         }
         if account.platform == "youtube":
             from apps.social_accounts.models import SocialAccount
@@ -605,12 +720,23 @@ class InboxSyncEngine:
         if related_post_id:
             defaults["related_post_id"] = related_post_id
 
+        outbound = is_own_message(account, msg.platform_message_id, msg.sender_id, sent_reply_ids=sent_reply_ids)
+        if outbound:
+            defaults["direction"] = InboxMessage.Direction.OUTBOUND
+            defaults["status"] = InboxMessage.Status.RESOLVED
+            defaults["sentiment"] = InboxMessage.Sentiment.NEUTRAL
+
         obj, created = InboxMessage.objects.select_for_update().get_or_create(
             social_account=account,
             platform_message_id=msg.platform_message_id,
             defaults=defaults,
         )
         if not created:
+            # Status and sentiment belong to the team once the row exists.
+            defaults.pop("status", None)
+            defaults.pop("sentiment", None)
+            if outbound and obj.status == InboxMessage.Status.UNREAD:
+                defaults["status"] = InboxMessage.Status.RESOLVED
             defaults["extra"] = {**(obj.extra or {}), **defaults["extra"]}
             if (obj.extra or {}).get("is_deleted"):
                 defaults["body"] = ""
@@ -618,11 +744,19 @@ class InboxSyncEngine:
             for key, value in defaults.items():
                 setattr(obj, key, value)
             obj.save(update_fields=list(defaults))
-        if created:
+            # A reply stored before its parent: link it now that it may be there.
+            if obj.parent_message_id is None and platform_parent_id(obj):
+                link_to_thread(obj)
+            return
+
+        if not outbound:
             obj.sentiment = analyze_sentiment(obj.body)
             obj.save(update_fields=["sentiment"])
-            if notify:
-                self._notify_new_message(obj)
+        root = link_to_thread(obj)
+        if not outbound and root.pk != obj.pk:
+            reopen_thread(root)
+        if notify and not outbound:
+            self._notify_new_message(obj)
 
     def _notify_new_message(self, message):
         """Send notification for a new inbox message."""

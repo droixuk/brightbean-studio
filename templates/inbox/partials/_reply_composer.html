@@ -1,17 +1,7 @@
 {% load humanize %}
 <!-- Reply composer -->
-<div class="border-t border-stone-200 px-5 py-3 flex-shrink-0" style="background: var(--surface-1);"
+<div class="border-t border-stone-200 px-3 sm:px-5 py-3 flex-shrink-0 bg-white"
      x-data="{ mode: 'reply', noteText: '', replyText: '' }">
-
-    <!-- Pending draft replies (agent-created or saved for later) -->
-    {% if draft_replies %}
-    <div class="space-y-2 mb-3">
-        <p class="text-[10px] font-semibold uppercase tracking-wide text-stone-400">Pending replies</p>
-        {% for draft in draft_replies %}
-        {% include "inbox/partials/_draft_reply_item.html" with draft=draft %}
-        {% endfor %}
-    </div>
-    {% endif %}
 
     <!-- Mode tabs -->
     <div class="flex items-center gap-1 mb-2">
@@ -55,22 +45,30 @@
         {% elif reply_eligibility.human_agent %}
         <p class="mb-2 text-xs text-amber-800">Human support reply: review the message before sending. This reply uses your app's approved seven-day Human Agent access.</p>
         {% endif %}
-        <form hx-post="{% url 'inbox:send_reply' workspace_id=workspace.id message_id=message.id %}"
+        <form hx-post="{% url 'inbox:send_reply' workspace_id=workspace.id message_id=reply_target.id %}"
               hx-target="#inbox-thread"
               hx-swap="beforeend"
               @htmx:after-request="if (!$event.detail.xhr.getResponseHeader('HX-Reply-Failed')) replyText = ''">
             {% csrf_token %}
             <textarea name="body"
                       x-model="replyText"
-                      placeholder="Write a reply..."
+                      placeholder="Write a reply…"
                       rows="2"
+                      @input="$el.style.height = 'auto'; $el.style.height = Math.min($el.scrollHeight, 220) + 'px'"
+                      @keydown.meta.enter.prevent="$el.form.requestSubmit()"
+                      @keydown.ctrl.enter.prevent="$el.form.requestSubmit()"
                       class="w-full px-3 py-2 text-[13px] bg-white border border-stone-200 rounded-lg resize-none focus:outline-none focus:border-orange-400 focus:ring-2 focus:ring-orange-100 transition-all"
                       required></textarea>
             <div class="flex {% if message.social_account.platform == 'youtube' %}flex-col sm:flex-row gap-2{% endif %} items-center justify-between mt-2">
-                <p class="text-[10px] text-stone-400">Reply will be posted on {% if message.social_account.platform == "youtube" %}YouTube{% else %}{{ message.social_account.get_platform_display|default:message.social_account.platform|title }}{% endif %}</p>
+                <p class="inline-flex items-center gap-1.5 text-[11px] text-stone-500 min-w-0">
+                    <span class="flex-shrink-0">Replying as</span>
+                    {% if message.social_account.avatar_url %}<img src="{{ message.social_account.avatar_url }}" alt="" referrerpolicy="no-referrer" class="w-4 h-4 rounded-full object-cover flex-shrink-0">{% endif %}
+                    <span class="font-semibold text-stone-700 truncate">{{ message.social_account.account_name|default:message.social_account.account_handle }}</span>
+                    <span class="flex-shrink-0">on {% if message.social_account.platform == "youtube" %}YouTube{% else %}{{ message.social_account.get_platform_display|default:message.social_account.platform|title }}{% endif %}</span>
+                </p>
                 <div class="flex items-center gap-2">
                     <button type="button"
-                            hx-post="{% url 'inbox:save_reply_draft' workspace_id=workspace.id message_id=message.id %}"
+                            hx-post="{% url 'inbox:save_reply_draft' workspace_id=workspace.id message_id=reply_target.id %}"
                             hx-target="#inbox-detail-panel"
                             hx-swap="innerHTML"
                             :disabled="!replyText.trim()"
@@ -98,6 +96,7 @@
             {% csrf_token %}
             <textarea name="body"
                       x-model="noteText"
+                      @input="$el.style.height = 'auto'; $el.style.height = Math.min($el.scrollHeight, 220) + 'px'"
                       placeholder="Add an internal note (only visible to your team)..."
                       rows="2"
                       class="w-full px-3 py-2 text-[13px] bg-amber-50 border border-amber-200 rounded-lg resize-none focus:outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100 transition-all"
