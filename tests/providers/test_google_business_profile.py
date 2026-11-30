@@ -169,8 +169,9 @@ def test_list_available_attributes_follows_pages(google):
     assert [m["parent"] for m in result] == ["attributes/a", "attributes/b"]
     first = rec.requests[0]
     assert first.url.params["parent"] == LOCATION
-    assert first.url.params["regionCode"] == "GB"
-    assert first.url.params["languageCode"] == "en"
+    # Google rejects these alongside parent (seen live).
+    assert "regionCode" not in first.url.params
+    assert "languageCode" not in first.url.params
     assert rec.requests[1].url.params["pageToken"] == "p2"
 
 

@@ -338,15 +338,15 @@ class BusinessProfileClient:
         return [a for a in data.get("attributes") or [] if isinstance(a, dict)]
 
     def list_available_attributes(self) -> list[dict]:
-        """``GET attributes?parent=locations/{id}`` — attribute metadata, all pages."""
+        """``GET attributes?parent=locations/{id}`` — attribute metadata, all pages.
+
+        Only ``parent``: Google rejects ``languageCode``/``regionCode`` with it
+        ("Field must not be set when parent is set"); those go with
+        ``categoryName`` lookups, and the location already implies both.
+        """
         return self._paginate(
             "attributes",
-            {
-                "parent": self.location_name,
-                "languageCode": self.language_code,
-                "regionCode": self.region_code,
-                "pageSize": 200,
-            },
+            {"parent": self.location_name, "pageSize": 200},
             "attributeMetadata",
         )
 
