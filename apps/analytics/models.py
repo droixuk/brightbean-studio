@@ -154,3 +154,40 @@ class ProviderQuotaBlock(models.Model):
     def __str__(self) -> str:
         scope = f"/{self.quota_scope}" if self.quota_scope else ""
         return f"{self.platform}{scope} blocked until {self.blocked_until:%Y-%m-%d %H:%M}"
+
+
+class ChannelInsight(models.Model):
+    """Latest platform-side insight of one kind for one channel.
+
+    One row per (account, kind), overwritten by the daily channel-insights
+    sync (``captured_at`` says when). The shape of ``data`` per kind is the
+    contract between the sync and the channel page; see
+    ``apps.analytics.channel_insights`` for the documented schemas.
+    """
+
+    class Kind(models.TextChoices):
+        PROFILE_EXTRAS = "profile_extras", "Profile extras"
+        DEMOGRAPHICS = "demographics", "Audience demographics"
+        ONLINE_FOLLOWERS = "online_followers", "Followers online by hour"
+        CONTENT_SPLIT = "content_split", "Content type split"
+        TRAFFIC_SOURCES = "traffic_sources", "Traffic sources"
+        TOP_CONTENT = "top_content", "Top content"
+
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount",
+        on_delete=models.CASCADE,
+        related_name="channel_insights",
+    )
+    kind = models.CharField(max_length=32, choices=Kind.choices)
+    data = models.JSONField(default=dict, blank=True)
+    # Empty when the last fetch worked; otherwise why it failed (kept with the
+    # previous ``data`` so the page can still show the last good values).
+    error = models.TextField(blank=True, default="")
+    captured_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "analytics_channel_insight"
+        unique_together = [("social_account", "kind")]
+
+    def __str__(self) -> str:
+        return f"{self.social_account_id} · {self.kind}"

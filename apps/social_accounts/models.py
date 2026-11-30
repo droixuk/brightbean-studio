@@ -138,6 +138,11 @@ class SocialAccount(models.Model):
     # platform default. Useful when one specific integration is on a higher
     # upstream tier (e.g. an X account on Pro vs the default Basic cap).
     daily_post_limit_override = models.PositiveIntegerField(blank=True, null=True)
+    # Channel page: target number of posts per week (None = no goal set).
+    weekly_post_goal = models.PositiveSmallIntegerField(blank=True, null=True)
+    # Channel page "Pause queue": while True the publisher skips this
+    # account's scheduled posts (they stay scheduled and go out once resumed).
+    publishing_paused = models.BooleanField(default=False)
 
     # Set by the analytics sync layer when the platform rejects an analytics
     # call as insufficient-scope. Surfaces a "Reconnect for analytics" CTA in

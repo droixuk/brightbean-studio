@@ -77,6 +77,7 @@ LOCAL_APPS = [
     "apps.oauth_server",
     "apps.analytics",
     "apps.business_profiles",
+    "apps.channels",
     "theme",
 ]
 

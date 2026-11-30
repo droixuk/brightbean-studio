@@ -511,6 +511,9 @@ class PlatformPost(models.Model):
     )
     publish_error = models.TextField(blank=True, default="")
     published_at = models.DateTimeField(blank=True, null=True)
+    # Public URL of the published post, from ``PublishResult.url`` (blank when
+    # the platform gives none). Shown as "View on platform" on channel pages.
+    permalink = models.URLField(max_length=1000, blank=True, default="")
 
     # First-comment outcome. Kept in dedicated columns rather than in
     # ``platform_extra``: that field is an *input* channel — the publish engine
