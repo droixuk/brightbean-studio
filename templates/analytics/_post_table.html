@@ -9,15 +9,17 @@
         <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             {% if table.media_kinds|length > 1 %}
             <div class="a-pill-group">
-                <a href="?range={{ days }}&type=all&table_range={{ table.days_filter|default_if_none:'all' }}"
-                   hx-get="?range={{ days }}&type=all&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
+                <a href="{{ link_prefix|default:'?' }}range={{ days }}&type=all&table_range={{ table.days_filter|default_if_none:'all' }}"
+                   hx-get="{{ link_prefix|default:'?' }}range={{ days }}&type=all&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
                    hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                    hx-swap="outerHTML"
                    class="{% if table.type_filter == 'all' %}active{% endif %}">All</a>
                 {% for k in table.media_kinds %}
-                <a href="?range={{ days }}&type={{ k }}&table_range={{ table.days_filter|default_if_none:'all' }}"
-                   hx-get="?range={{ days }}&type={{ k }}&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
+                <a href="{{ link_prefix|default:'?' }}range={{ days }}&type={{ k }}&table_range={{ table.days_filter|default_if_none:'all' }}"
+                   hx-get="{{ link_prefix|default:'?' }}range={{ days }}&type={{ k }}&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
                    hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                    hx-swap="outerHTML"
                    class="{% if table.type_filter == k %}active{% endif %}">{{ k }}s</a>
                 {% endfor %}
@@ -25,15 +27,17 @@
             {% endif %}
             <div class="a-pill-group">
                 {% for r in range_choices %}
-                <a href="?range={{ days }}&table_range={{ r }}&type={{ table.type_filter }}"
-                   hx-get="?range={{ days }}&table_range={{ r }}&type={{ table.type_filter }}&partial=table"
+                <a href="{{ link_prefix|default:'?' }}range={{ days }}&table_range={{ r }}&type={{ table.type_filter }}"
+                   hx-get="{{ link_prefix|default:'?' }}range={{ days }}&table_range={{ r }}&type={{ table.type_filter }}&partial=table"
                    hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                    hx-swap="outerHTML"
                    class="{% if table.days_filter == r %}active{% endif %}">{{ r }}D</a>
                 {% endfor %}
-                <a href="?range={{ days }}&table_range=all&type={{ table.type_filter }}"
-                   hx-get="?range={{ days }}&table_range=all&type={{ table.type_filter }}&partial=table"
+                <a href="{{ link_prefix|default:'?' }}range={{ days }}&table_range=all&type={{ table.type_filter }}"
+                   hx-get="{{ link_prefix|default:'?' }}range={{ days }}&table_range=all&type={{ table.type_filter }}&partial=table"
                    hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                    hx-swap="outerHTML"
                    class="{% if table.days_filter is None %}active{% endif %}">All time</a>
             </div>
@@ -48,9 +52,10 @@
                     <th class="first">Post</th>
                     {% with toggled_dir=table.toggled_dir %}
                     <th>
-                        <a href="?range={{ days }}&sort=date&dir={% if table.sort_key == 'date' %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}"
-                           hx-get="?range={{ days }}&sort=date&dir={% if table.sort_key == 'date' %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
+                        <a href="{{ link_prefix|default:'?' }}range={{ days }}&sort=date&dir={% if table.sort_key == 'date' %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}"
+                           hx-get="{{ link_prefix|default:'?' }}range={{ days }}&sort=date&dir={% if table.sort_key == 'date' %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
                            hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                            hx-swap="outerHTML"
                            style="text-decoration: none; color: inherit;">
                             Date {% if table.sort_key == 'date' %}<span>{% if table.sort_dir == 'asc' %}↑{% else %}↓{% endif %}</span>{% endif %}
@@ -58,9 +63,10 @@
                     </th>
                     {% for ml in table.metric_labels %}
                     <th>
-                        <a href="?range={{ days }}&sort={{ ml.key }}&dir={% if table.sort_key == ml.key %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}"
-                           hx-get="?range={{ days }}&sort={{ ml.key }}&dir={% if table.sort_key == ml.key %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
+                        <a href="{{ link_prefix|default:'?' }}range={{ days }}&sort={{ ml.key }}&dir={% if table.sort_key == ml.key %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}"
+                           hx-get="{{ link_prefix|default:'?' }}range={{ days }}&sort={{ ml.key }}&dir={% if table.sort_key == ml.key %}{{ toggled_dir }}{% else %}desc{% endif %}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&partial=table"
                            hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                            hx-swap="outerHTML"
                            style="text-decoration: none; color: inherit;">
                             {{ ml.label }} {% if table.sort_key == ml.key %}<span>{% if table.sort_dir == 'asc' %}↑{% else %}↓{% endif %}</span>{% endif %}
@@ -68,11 +74,12 @@
                     </th>
                     {% endfor %}
                     {% endwith %}
+                    {% if show_permalink %}<th style="cursor: default;"><span class="sr-only">Link</span></th>{% endif %}
                 </tr>
             </thead>
             <tbody>
                 {% for r in table.rows %}
-                <tr data-post-url="{% url 'analytics:post_detail' workspace_id=workspace.id post_id=r.post.id %}" style="cursor: pointer;">
+                <tr {% if hide_post_detail %}style="cursor: default;"{% else %}data-post-url="{% url 'analytics:post_detail' workspace_id=workspace.id post_id=r.post.id %}" style="cursor: pointer;"{% endif %}>
                     <td class="first">
                         <div style="display: flex; align-items: center; gap: 10px;">
                             {% if r.media_preview.kind == 'video' %}
@@ -91,10 +98,13 @@
                     {% for ml in table.metric_labels %}
                     <td class="{% if ml.key == table.sort_key %}sort-col{% endif %}">{% if active_account.platform == "youtube" %}{{ r.stats|get_item:ml.key|fmt_metric:ml.kind }}{% else %}{{ r.stats|get_stat:ml.key|fmt_metric:ml.kind }}{% endif %}</td>
                     {% endfor %}
+                    {% if show_permalink %}
+                    <td>{% if r.post.permalink %}<a href="{{ r.post.permalink }}" target="_blank" rel="noopener noreferrer" data-no-drawer style="font-family: inherit; font-size: 0.75rem; font-weight: 600; color: var(--primary); text-decoration: none;">View on platform ↗</a>{% endif %}</td>
+                    {% endif %}
                 </tr>
                 {% empty %}
                 <tr>
-                    <td colspan="{{ table.metric_labels|length|add:2 }}" style="padding: 28px; text-align: center; color: var(--text-tertiary); font-family: inherit;">No posts match these filters.</td>
+                    <td colspan="{{ table.metric_labels|length|add:3 }}" style="padding: 28px; text-align: center; color: var(--text-tertiary); font-family: inherit;">No posts match these filters.</td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -108,9 +118,10 @@
         </span>
         <div style="display: flex; align-items: center; gap: 8px;">
             {% if table.page > 1 %}
-            <a href="?range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:-1 }}"
-               hx-get="?range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:-1 }}&partial=table"
+            <a href="{{ link_prefix|default:'?' }}range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:-1 }}"
+               hx-get="{{ link_prefix|default:'?' }}range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:-1 }}&partial=table"
                hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                hx-swap="outerHTML"
                style="width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-md); border: 1px solid var(--border); background: #fff; color: var(--text-secondary); text-decoration: none;">‹</a>
             {% else %}
@@ -118,9 +129,10 @@
             {% endif %}
             <span class="a-mono" style="font-size: 0.75rem; color: var(--text-secondary); min-width: 84px; text-align: center;">Page {{ table.page }} of {{ table.total_pages }}</span>
             {% if table.page < table.total_pages %}
-            <a href="?range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:1 }}"
-               hx-get="?range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:1 }}&partial=table"
+            <a href="{{ link_prefix|default:'?' }}range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:1 }}"
+               hx-get="{{ link_prefix|default:'?' }}range={{ days }}&sort={{ table.sort_key }}&dir={{ table.sort_dir }}&type={{ table.type_filter }}&table_range={{ table.days_filter|default_if_none:'all' }}&page={{ table.page|add:1 }}&partial=table"
                hx-target="#analytics-post-table"
+               hx-select="#analytics-post-table"
                hx-swap="outerHTML"
                style="width: 30px; height: 30px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--radius-md); border: 1px solid var(--border); background: #fff; color: var(--text-secondary); text-decoration: none;">›</a>
             {% else %}

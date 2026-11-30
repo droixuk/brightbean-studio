@@ -1,1 +1,57 @@
-<p class="text-sm text-stone-400">Coming soon.</p>
+{% comment %}
+Channel page, Posts tab: this channel's posts published through BrightBean,
+with their latest metrics. Context from apps.channels.tab_context.build("posts").
+Sorting / filters / paging re-request ?tab=posts&...&partial=table and swap
+#analytics-post-table only (see link_prefix in analytics/_post_table.html).
+{% endcomment %}
+{% if tab_partial == "table" %}
+    {% include "analytics/_post_table.html" %}
+{% else %}
+{% include "analytics/_styles.html" %}
+<div id="channel-posts-tab"
+     x-data="{ drawerOpen: false, drawerContent: '' }"
+     @click="
+        const row = $event.target.closest('tr[data-post-url]');
+        if (row && !$event.target.closest('a')) {
+            fetch(row.dataset.postUrl, { headers: { 'HX-Request': 'true' } })
+                .then(r => r.ok ? r.text() : Promise.reject(r))
+                .then(html => { drawerContent = html; drawerOpen = true; })
+                .catch(() => {});
+        }
+        if ($event.target.closest('[data-action=close-drawer]')) drawerOpen = false;
+     "
+     @keydown.escape.window="drawerOpen = false">
+    <div class="flex flex-wrap items-end justify-between gap-3 mb-4">
+        <div>
+            <h2 class="text-sm font-semibold text-stone-900">Published posts</h2>
+            <p class="text-xs text-stone-500 mt-0.5">Posts published to {{ active_account.account_name }} through BrightBean{% if not metrics_hidden_reason %}, with their latest {{ platform_name }} metrics{% endif %}.</p>
+        </div>
+    </div>
+
+    {% if metrics_hidden_reason == "unavailable" and table.total %}
+        <p class="mb-3 px-4 py-2.5 rounded-xl bg-stone-50 border border-stone-200 text-xs text-stone-600">{{ platform_name }} does not share post metrics with BrightBean, so only the posts are listed.</p>
+    {% endif %}
+
+    {% if table.total or table.type_filter != "all" or table.days_filter %}
+        <div class="a-card overflow-hidden">
+            {% include "analytics/_post_table.html" %}
+        </div>
+    {% else %}
+        <div class="rounded-xl border border-dashed border-stone-200 bg-white px-6 py-12 text-center">
+            <div class="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-stone-100">
+                {% include "partials/_platform_icon.html" with platform=active_account.platform size="md" %}
+            </div>
+            <h3 class="text-sm font-semibold text-stone-900">No published posts yet</h3>
+            <p class="mt-1 text-xs text-stone-500 max-w-sm mx-auto">Posts you publish to {{ active_account.account_name }} from BrightBean show up here with their performance.</p>
+            <a href="{% url 'composer:create_landing' workspace_id=workspace.id %}" class="btn-brand mt-4 inline-flex" style="width: auto; padding: 8px 18px;">Create a post</a>
+        </div>
+    {% endif %}
+
+    {% if not hide_post_detail %}
+    <div class="a-drawer-backdrop" :class="drawerOpen ? 'open' : ''" @click="drawerOpen = false"></div>
+    <div class="a-drawer" :class="drawerOpen ? 'open' : ''">
+        <div x-html="drawerContent" style="display: flex; flex-direction: column; height: 100%;"></div>
+    </div>
+    {% endif %}
+</div>
+{% endif %}

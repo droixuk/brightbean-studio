@@ -1,1 +1,183 @@
-<p class="text-sm text-stone-400">Coming soon.</p>
+{% load analytics_extras humanize %}
+{% comment %}
+Channel page, Audience tab: follower growth, demographics, best time to post
+and (YouTube) content split / traffic sources. Context from
+apps.channels.tab_context.build("audience"). The growth range pills swap
+#channel-follower-growth (partial=growth); its Chart.js chart is created by
+x-init so it also draws after an HTMX swap (no inline <script>).
+{% endcomment %}
+{% if tab_partial != "growth" %}
+{% include "analytics/_styles.html" %}
+<div id="channel-audience-tab" class="flex flex-col gap-5">
+{% if locked %}
+    <div class="rounded-xl border border-stone-200 bg-white px-6 py-12 text-center">
+        <div class="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-stone-100 text-stone-500">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 118 0v4"/></svg>
+        </div>
+        <h3 class="text-sm font-semibold text-stone-900">Audience insights are not available to your role</h3>
+        <p class="mt-1 text-xs text-stone-500 max-w-sm mx-auto">Ask a workspace owner or manager for the “View analytics” permission.</p>
+    </div>
+{% endif %}
+{% endif %}
+
+{% if not locked %}
+{# ---- Follower growth ------------------------------------------------- #}
+<section id="channel-follower-growth" class="rounded-xl border border-stone-200 bg-white p-5">
+    <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+        <div>
+            <h3 class="text-sm font-semibold text-stone-900">{% if growth %}{{ growth.label }}{% elif active_account.platform == "youtube" %}Subscriber growth{% else %}Follower growth{% endif %}</h3>
+            {% if growth and growth.derived.available %}
+            <div class="mt-1 flex items-center gap-2">
+                <span class="text-2xl font-bold tracking-tight text-stone-900"{% if growth.derived.estimated %} title="Calculated by BrightBean from the change in follower totals"{% endif %}>+{{ growth.derived.value|floatformat:0|intcomma }}</span>
+                {% if growth.derived.comparison_available %}{% include "analytics/_delta_chip.html" with delta=growth.derived.delta %}{% endif %}
+                <span class="text-xs text-stone-500">last {{ days }} days</span>
+            </div>
+            {% if growth.derived.estimated %}<p class="a-calc-note mt-1">Calculated by BrightBean from daily follower totals.</p>{% endif %}
+            {% endif %}
+        </div>
+        <div class="a-pill-group" role="group" aria-label="Date range">
+            {% for n in range_choices %}
+                <a href="{{ link_prefix }}range={{ n }}"
+                   hx-get="{{ link_prefix }}range={{ n }}&partial=growth"
+                   hx-target="#channel-follower-growth"
+                   hx-select="#channel-follower-growth"
+                   hx-swap="outerHTML"
+                   class="{% if n == days %}active{% endif %}">{{ n }}D</a>
+            {% endfor %}
+        </div>
+    </div>
+    {% if growth and growth.has_data %}
+    <div class="relative h-56 w-full overflow-hidden">
+        <canvas x-data
+                x-init="$nextTick(() => {
+                    if (typeof Chart === 'undefined') return;
+                    const el = $el;
+                    if (el._bbChart) el._bbChart.destroy();
+                    el._bbChart = new Chart(el, {
+                        type: 'bar',
+                        data: { labels: JSON.parse(el.dataset.labels), datasets: [{ label: el.dataset.label, data: JSON.parse(el.dataset.series), backgroundColor: '#F97316', hoverBackgroundColor: '#EA580C', borderRadius: 3, maxBarThickness: 18 }] },
+                        options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { mode: 'index', intersect: false } }, scales: { x: { grid: { display: false }, ticks: { maxTicksLimit: 6, color: '#78716C' } }, y: { beginAtZero: true, grid: { color: '#F5F5F4' }, ticks: { color: '#78716C', precision: 0 } } } }
+                    });
+                })"
+                data-series="{{ growth.series_json }}"
+                data-labels="{{ growth.labels_json }}"
+                data-label="{{ growth.label }}"
+                class="absolute inset-0"
+                role="img" aria-label="{{ growth.label }} per day, last {{ days }} days"></canvas>
+    </div>
+    {% else %}
+    <p class="rounded-lg bg-stone-50 px-4 py-6 text-center text-xs text-stone-500">
+        {% if growth %}No new {% if active_account.platform == "youtube" %}subscribers{% else %}followers{% endif %} recorded in the last {{ days }} days yet. The chart fills in as the daily sync collects data.{% else %}{{ platform_name }} does not report follower growth for this account.{% endif %}
+    </p>
+    {% endif %}
+</section>
+{% endif %}
+
+{% if tab_partial != "growth" and not locked %}
+{# ---- Demographics ---------------------------------------------------- #}
+<section>
+    <div class="flex items-baseline justify-between gap-3 mb-3">
+        <h3 class="text-sm font-semibold text-stone-900">Who your {% if demographics %}{{ demographics.audience_label|lower }}{% else %}audience{% endif %} are</h3>
+        {% if demographics %}<span class="text-[11px] text-stone-400">{{ demographics.audience_label }} · from {{ platform_name }}{% if demographics.unit == "percent" %} · share of total{% endif %}</span>{% endif %}
+    </div>
+    {% if demographics %}
+    <div class="grid gap-4 md:grid-cols-2">
+        {% if demographics.gender %}
+        <div class="rounded-xl border border-stone-200 bg-white p-4">
+            <h3 class="text-sm font-semibold text-stone-900 mb-3">Gender</h3>
+            <div class="flex h-3 w-full overflow-hidden rounded-full bg-stone-100">
+                {% for g in demographics.gender %}<div style="width: {{ g.share|stringformat:'.1f' }}%; background: {{ g.color }};" title="{{ g.label }}: {{ g.display }}"></div>{% endfor %}
+            </div>
+            <ul class="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+                {% for g in demographics.gender %}
+                <li class="flex items-center gap-1.5 text-xs text-stone-600">
+                    <span class="h-2.5 w-2.5 rounded-full" style="background: {{ g.color }};"></span>{{ g.label }} <span class="a-mono font-semibold text-stone-900">{{ g.display }}</span>
+                </li>
+                {% endfor %}
+            </ul>
+        </div>
+        {% endif %}
+        {% if demographics.age %}{% include "channels/tabs/_audience_bars.html" with title="Age" rows=demographics.age note="" %}{% endif %}
+        {% if demographics.country %}{% include "channels/tabs/_audience_bars.html" with title="Top countries" rows=demographics.country note="" %}{% endif %}
+        {% if demographics.city %}{% include "channels/tabs/_audience_bars.html" with title="Top cities" rows=demographics.city note="" %}{% endif %}
+    </div>
+    {% else %}
+    <div class="rounded-xl border border-dashed border-stone-200 bg-white px-6 py-8 text-center">
+        <p class="text-sm font-medium text-stone-700">No audience data yet</p>
+        <p class="mt-1 text-xs text-stone-500 max-w-md mx-auto">{{ demographics_empty }}</p>
+    </div>
+    {% endif %}
+</section>
+
+{# ---- Best time to post ----------------------------------------------- #}
+<section class="rounded-xl border border-stone-200 bg-white p-5">
+    <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+        <div>
+            <h3 class="text-sm font-semibold text-stone-900">Best time to post</h3>
+            {% if best_time %}
+            <p class="mt-0.5 text-xs text-stone-500">{{ best_time.note }}. Times in {{ best_time.tz }}.</p>
+            {% endif %}
+        </div>
+        {% if best_time.best %}
+        <div class="text-xs text-stone-600">Top slots:
+            {% for slot in best_time.best %}<span class="ml-1 inline-flex rounded-full bg-orange-50 px-2 py-0.5 font-semibold text-orange-700">{{ slot }}</span>{% endfor %}
+        </div>
+        {% endif %}
+    </div>
+    {% if best_time %}
+    <div class="overflow-x-auto">
+        <table class="w-full min-w-[560px] border-separate" style="border-spacing: 2px;" aria-label="Best time to post by weekday and hour">
+            <thead>
+                <tr>
+                    <th class="w-10"></th>
+                    {% for h in best_time.hours %}<th class="a-mono text-[10px] font-normal text-stone-400 text-left" scope="col">{{ h.label }}</th>{% endfor %}
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in best_time.rows %}
+                <tr>
+                    <th scope="row" class="pr-2 text-left text-[11px] font-medium text-stone-500">{{ row.label }}</th>
+                    {% for c in row.cells %}
+                    <td class="h-5 rounded-[3px]" style="background: rgba(249, 115, 22, {{ c.alpha|stringformat:'.3f' }});" title="{{ row.label }} {{ c.hour|stringformat:'02d' }}:00 · {{ c.pct }}%"></td>
+                    {% endfor %}
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="mt-3 flex items-center gap-2 text-[11px] text-stone-400">
+        <span>Less</span>
+        <span class="flex gap-0.5">
+            <span class="h-3 w-4 rounded-[3px]" style="background: rgba(249, 115, 22, 0.06);"></span>
+            <span class="h-3 w-4 rounded-[3px]" style="background: rgba(249, 115, 22, 0.3);"></span>
+            <span class="h-3 w-4 rounded-[3px]" style="background: rgba(249, 115, 22, 0.55);"></span>
+            <span class="h-3 w-4 rounded-[3px]" style="background: rgba(249, 115, 22, 0.8);"></span>
+            <span class="h-3 w-4 rounded-[3px]" style="background: rgba(249, 115, 22, 1);"></span>
+        </span>
+        <span>More {% if best_time.source == "platform" %}followers online{% else %}engagement{% endif %}</span>
+    </div>
+    {% else %}
+    <p class="rounded-lg bg-stone-50 px-4 py-6 text-center text-xs text-stone-500">Not enough data yet. Once {{ active_account.account_name }} has at least 8 published posts with metrics from the last 6 months, this shows when your posts get the most engagement.</p>
+    {% endif %}
+</section>
+
+{% if active_account.platform == "youtube" %}
+{# ---- YouTube: content split + traffic sources ------------------------- #}
+<section class="grid gap-4 md:grid-cols-2">
+    {% if content_split %}
+        {% include "channels/tabs/_audience_bars.html" with title="Views by content type" rows=content_split note=content_split_note %}
+    {% else %}
+        <div class="rounded-xl border border-dashed border-stone-200 bg-white p-4"><h3 class="text-sm font-semibold text-stone-900">Views by content type</h3><p class="mt-2 text-xs text-stone-500">YouTube has not reported a content split for this channel yet.</p></div>
+    {% endif %}
+    {% if traffic_sources %}
+        {% include "channels/tabs/_audience_bars.html" with title="Traffic sources" rows=traffic_sources note=traffic_sources_note %}
+    {% else %}
+        <div class="rounded-xl border border-dashed border-stone-200 bg-white p-4"><h3 class="text-sm font-semibold text-stone-900">Traffic sources</h3><p class="mt-2 text-xs text-stone-500">YouTube has not reported traffic sources for this channel yet.</p></div>
+    {% endif %}
+</section>
+{% endif %}
+{% endif %}
+
+{% if tab_partial != "growth" %}
+</div>
+{% endif %}

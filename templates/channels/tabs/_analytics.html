@@ -1,1 +1,88 @@
-<p class="text-sm text-stone-400">Coming soon.</p>
+{% load analytics_extras humanize %}
+{% comment %}
+Channel page, Analytics tab: the analytics page's account view, embedded.
+Context from apps.channels.tab_context.build("analytics"). The range pills
+swap #channel-analytics-tab (partial=analytics); the chart's metric chips swap
+#analytics-hero-chart (partial=chart), which base.html's bbInitHeroChart
+re-draws. x-init re-draws the chart whenever this tab is swapped in.
+{% endcomment %}
+{% if tab_partial == "chart" and not locked %}
+    {% include "analytics/_hero_chart.html" %}
+{% else %}
+{% include "analytics/_styles.html" %}
+<div id="channel-analytics-tab" x-data x-init="$nextTick(() => { if (window.bbInitHeroChart) window.bbInitHeroChart(); })">
+    {% if locked %}
+        <div class="rounded-xl border border-stone-200 bg-white px-6 py-12 text-center">
+            <div class="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-xl bg-stone-100 text-stone-500">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 118 0v4"/></svg>
+            </div>
+            <h3 class="text-sm font-semibold text-stone-900">Analytics are not available to your role</h3>
+            <p class="mt-1 text-xs text-stone-500 max-w-sm mx-auto">Ask a workspace owner or manager for the “View analytics” permission.</p>
+        </div>
+    {% elif analytics_unavailable %}
+        <div class="a-card">{% include "analytics/_no_analytics_state.html" %}</div>
+    {% elif is_fresh %}
+        <div class="a-card">{% include "analytics/_empty_state.html" %}</div>
+    {% else %}
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div class="flex items-center gap-5">
+                {% if active_account.platform != "youtube" %}
+                <div>
+                    <div class="text-[11px] font-semibold uppercase tracking-wide text-stone-400">Followers</div>
+                    <div class="a-mono text-[15px] font-bold text-stone-900">{{ active_account.follower_count|intcomma }}</div>
+                </div>
+                {% endif %}
+                {% if follower_growth %}
+                <div>
+                    <div class="text-[11px] font-semibold uppercase tracking-wide text-stone-400">{% if active_account.platform == "youtube" %}New subscribers{% else %}New followers{% endif %}</div>
+                    <div class="flex items-center gap-2">
+                        <span class="a-mono text-[15px] font-bold text-stone-900"{% if follower_growth.estimated %} title="Calculated by BrightBean from the change in follower totals"{% endif %}>+{{ follower_growth.value|floatformat:0 }}</span>
+                        {% if follower_growth.comparison_available %}{% include "analytics/_delta_chip.html" with delta=follower_growth.delta %}{% endif %}
+                    </div>
+                </div>
+                {% endif %}
+                {% if reporting_period %}
+                <div class="text-xs text-stone-500">Reporting period {{ reporting_period.start|date:"M j" }} – {{ reporting_period.end|date:"M j, Y" }} (Pacific time)</div>
+                {% endif %}
+            </div>
+            <div class="a-pill-group" role="group" aria-label="Date range">
+                {% for n in range_choices %}
+                    <a href="{{ link_prefix }}range={{ n }}"
+                       hx-get="{{ link_prefix }}range={{ n }}&partial=analytics"
+                       hx-target="#channel-analytics-tab"
+                       hx-select="#channel-analytics-tab"
+                       hx-swap="outerHTML"
+                       hx-push-url="{{ link_prefix }}range={{ n }}"
+                       class="{% if n == days %}active{% endif %}">{{ n }}D</a>
+                {% endfor %}
+            </div>
+        </div>
+
+        <div class="flex flex-col gap-5">
+            <div class="a-hero-row">
+                {% for c in hero_cards %}
+                    <div class="a-kpi">{% include "analytics/_stat_card.html" with metric_key=c.metric label=c.label derived=c.derived %}</div>
+                {% endfor %}
+                {% if engagement %}
+                    <div class="a-eng-card">{% include "analytics/_engagement_card.html" with engagement=engagement %}</div>
+                {% endif %}
+            </div>
+            {% if calculated_note %}
+                <p class="a-calc-note" style="margin-top: -8px;">{{ calculated_note }}</p>
+            {% endif %}
+
+            <div class="a-card" style="padding: 20px;">
+                {% include "analytics/_hero_chart.html" %}
+            </div>
+
+            {% if active_account.platform == "google_business" %}
+                {% include "analytics/_gbp_search_terms.html" %}
+            {% endif %}
+
+            <p class="text-xs text-stone-500">
+                Per-post numbers are on the <a href="?tab=posts" class="font-semibold text-orange-600 hover:text-orange-700">Posts</a> tab.
+            </p>
+        </div>
+    {% endif %}
+</div>
+{% endif %}
