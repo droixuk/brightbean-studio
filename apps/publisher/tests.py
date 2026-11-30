@@ -341,6 +341,31 @@ class ResolvePublishCredentialsTest(SimpleTestCase):
         self.assertEqual(credentials["location_id"], "locations/456")
 
     @patch("apps.publisher.engine.resolve_platform_credentials", return_value={"client_id": "id"})
+    def test_google_business_credentials_prefer_the_stored_owning_account(self, _mock_resolve):
+        account = MagicMock()
+        account.platform = "google_business"
+        account.account_platform_id = "locations/456"
+        account.google_business_account_id = "accounts/222"
+        account.workspace.organization_id = "org-1"
+
+        credentials = _resolve_publish_credentials(account)
+
+        self.assertEqual(credentials["account_id"], "accounts/222")
+        self.assertEqual(credentials["location_id"], "locations/456")
+
+    @patch("apps.publisher.engine.resolve_platform_credentials", return_value={"client_id": "id"})
+    def test_google_business_without_a_stored_account_leaves_the_search_to_the_provider(self, _mock_resolve):
+        account = MagicMock()
+        account.platform = "google_business"
+        account.account_platform_id = "locations/456"
+        account.google_business_account_id = ""
+        account.workspace.organization_id = "org-1"
+
+        credentials = _resolve_publish_credentials(account)
+
+        self.assertNotIn("account_id", credentials)
+
+    @patch("apps.publisher.engine.resolve_platform_credentials", return_value={"client_id": "id"})
     def test_google_business_account_without_a_location_adds_none(self, _mock_resolve):
         # An account connected before it had a location stores "accounts/123".
         account = MagicMock()

@@ -27,6 +27,9 @@ Usage: {% include "social_accounts/partials/_account_card.html" with account=acc
             {% if account.account_handle %}
             <p class="text-xs text-stone-500 truncate">@{{ account.account_handle|cut:"@" }}</p>
             {% endif %}
+            {% if account.platform == "google_business" and account.platform_metadata.address %}
+            <p class="text-xs text-stone-400 truncate" title="{{ account.platform_metadata.address }}">{{ account.platform_metadata.address }}</p>
+            {% endif %}
             <div class="flex items-center gap-3 mt-2">
                 {% include "social_accounts/partials/_status_badge.html" with status=account.connection_status error=account.last_error %}
                 {% if account.follower_count %}

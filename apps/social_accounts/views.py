@@ -413,6 +413,48 @@ def oauth_callback(request, platform):
                 messages.warning(request, warning)
                 return redirect("social_accounts:list", workspace_id=workspace_id)
 
+        # Google Business Profile: one login can manage many locations, each
+        # its own channel. Several → the shared picker; one → connect it.
+        if platform == PlatformCredential.Platform.GOOGLE_BUSINESS and hasattr(provider, "list_locations"):
+            locations = provider.list_locations(tokens.access_token)
+            if len(locations) > 1:
+                existing_ids = set(
+                    SocialAccount.objects.filter(
+                        workspace_id=workspace_id,
+                        platform=platform,
+                    ).values_list("account_platform_id", flat=True)
+                )
+                request.session["oauth_page_select"] = {
+                    "workspace_id": workspace_id,
+                    "platform": platform,
+                    "user_tokens": {
+                        "access_token": tokens.access_token,
+                        "refresh_token": tokens.refresh_token,
+                        "expires_in": tokens.expires_in,
+                        "user_expires_at": (
+                            (timezone.now() + timedelta(seconds=tokens.expires_in)).isoformat()
+                            if tokens.expires_in
+                            else None
+                        ),
+                    },
+                    "pages": _google_business_location_rows(locations, existing_ids),
+                }
+                return redirect("social_accounts:select_account")
+            if locations:
+                profile = locations[0].to_profile()
+                _create_or_update_account(
+                    workspace_id=workspace_id,
+                    platform=platform,
+                    profile=profile,
+                    authorizing_user=request.user,
+                    access_token=tokens.access_token,
+                    refresh_token=tokens.refresh_token,
+                    expires_in=tokens.expires_in,
+                )
+                messages.success(request, f"Connected {profile.name} successfully.")
+                return redirect("calendar:calendar", workspace_id=workspace_id)
+            # No location at all: fall through, get_profile connects the account.
+
         # Standard single-account flow (non-Facebook/Instagram platforms)
         profile = provider.get_profile(tokens.access_token)
         _create_or_update_account(
@@ -474,6 +516,9 @@ def select_account(request):
             {
                 "pages": rows,
                 "platform": page_data["platform"],
+                "platform_label": dict(PlatformCredential.Platform.choices).get(
+                    page_data["platform"], page_data["platform"]
+                ),
                 "workspace_id": workspace_id,
             },
         )
@@ -494,7 +539,19 @@ def select_account(request):
     connected = []
 
     for page in page_data["pages"]:
-        if page["id"] in selected_ids:
+        if page["id"] in selected_ids and platform == PlatformCredential.Platform.GOOGLE_BUSINESS:
+            # Every location chosen in one sign-in shares the grant.
+            _create_or_update_account(
+                workspace_id=workspace_id,
+                platform=platform,
+                profile=_google_business_profile_from_row(page),
+                authorizing_user=request.user,
+                access_token=user_tokens.get("access_token", ""),
+                refresh_token=user_tokens.get("refresh_token"),
+                expires_in=_remaining_expires_in(user_tokens),
+            )
+            connected.append(page["name"])
+        elif page["id"] in selected_ids:
             if not page_is_publishable(page):
                 # Meta reported the Page's task list and it lacks CREATE_CONTENT.
                 # The template already disables these rows; this guard is what
@@ -876,7 +933,9 @@ def disconnect(request, workspace_id, account_id):
         from providers import get_provider
 
         provider = get_provider(account.platform, _resolve_publish_credentials(account))
-        if account.revocation_token:
+        # Sibling GBP locations from the same sign-in share this grant;
+        # revoking it would disconnect them too.
+        if account.revocation_token and not account.shares_google_business_grant:
             provider.revoke_token(account.revocation_token)
     except Exception:
         logger.warning(
@@ -995,6 +1054,73 @@ def resolve_page_account_token(page: dict, platform: str, user_access_token: str
     return token or ""
 
 
+def _google_business_defaults(profile) -> dict:
+    """The GBP-only columns a connect writes, from ``get_profile``'s extra.
+
+    Keys absent from the profile are left alone, so a profile without them
+    (the no-location fallback) does not wipe what a previous connect stored.
+    """
+    extra = profile.extra or {}
+    defaults: dict = {}
+    if extra.get("account_id"):
+        defaults["google_business_account_id"] = extra["account_id"]
+    if isinstance(extra.get("location"), dict):
+        defaults["platform_metadata"] = extra["location"]
+    return defaults
+
+
+def _google_business_location_rows(locations, existing_ids) -> list[dict]:
+    """Picker rows (the ``oauth_page_select`` session shape) for GBP locations.
+
+    ``id``/``name``/``already_connected`` are what the shared picker reads;
+    ``category`` is its subtitle line, here the address. ``account_id`` and
+    ``location`` rebuild the profile once the user has chosen.
+    """
+    return [
+        {
+            "id": loc.name,
+            "name": loc.title,
+            "category": loc.address,
+            "website": loc.website,
+            "verified": loc.verified,
+            "account_id": loc.account_name,
+            "location": loc.metadata(),
+            "already_connected": loc.name in existing_ids,
+        }
+        for loc in locations
+    ]
+
+
+def _google_business_profile_from_row(row: dict):
+    from providers.types import AccountProfile
+
+    location = row.get("location") or {}
+    return AccountProfile(
+        platform_id=row["id"],
+        name=row["name"],
+        extra={
+            "address": location.get("address", ""),
+            "phone": location.get("phone", ""),
+            "account_id": row.get("account_id", ""),
+            "location": location,
+        },
+    )
+
+
+def _remaining_expires_in(user_tokens: dict):
+    """Seconds left on a token stashed in the session, or its raw expires_in.
+
+    The picker can sit open for minutes; counting from the moment of choice
+    would record a later expiry than Google's.
+    """
+    from django.utils.dateparse import parse_datetime
+
+    expires_at = parse_datetime(user_tokens.get("user_expires_at") or "")
+    if expires_at is None:
+        return user_tokens.get("expires_in")
+    return max(int((expires_at - timezone.now()).total_seconds()), 1)
+
+
 @transaction.atomic
 def _create_or_update_account(
     *,
@@ -1039,6 +1165,8 @@ def _create_or_update_account(
             "facebook_user_token_expires_at": facebook_user_token_expires_at,
             "analytics_status": SocialAccount.AnalyticsStatus.CHECKING,
         }
+    if platform == PlatformCredential.Platform.GOOGLE_BUSINESS:
+        analytics_defaults = _google_business_defaults(profile)
 
     account, created = SocialAccount.objects.update_or_create(
         workspace_id=workspace_id,

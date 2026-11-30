@@ -164,6 +164,20 @@ class SocialAccount(models.Model):
     # Contains only object IDs/cursors, never OAuth tokens or message bodies.
     instagram_dm_poll_state = models.JSONField(default=dict, blank=True)
 
+    # Google Business Profile: the account that owns the connected location
+    # (``accounts/123``; ``account_platform_id`` is ``locations/456``). The v4
+    # posts API needs both in its path; storing it spares a walk over every
+    # account and location on each publish. Empty for other platforms and for
+    # GBP rows connected before it was recorded (the provider then searches).
+    google_business_account_id = models.CharField(max_length=255, blank=True, default="")
+    # Descriptive listing details as of the last connect or health check, for
+    # display only (never authoritative). For google_business, the keys of
+    # ``providers.google_business.BusinessLocation.metadata()``: ``title``,
+    # ``address`` (one line), ``website``, ``phone``, ``verified`` (bool or
+    # null: Google's ``hasVoiceOfMerchant``) and ``open_status``. Empty dict
+    # elsewhere.
+    platform_metadata = models.JSONField(default=dict, blank=True)
+
     objects = WorkspaceScopedManager()
 
     class Meta:
@@ -495,7 +509,12 @@ class SocialAccount(models.Model):
         Pinterest, Threads and DEV.to have no revocation call, and Bluesky's
         ``deleteSession`` wants the refresh JWT rather than the access JWT it
         gets — and the app password outlives any session regardless.
+
+        A Google Business location whose grant another connected location
+        shares is left out too: revoking it would disconnect the siblings.
         """
+        if self.platform == PlatformCredential.Platform.GOOGLE_BUSINESS and self.shares_google_business_grant:
+            return False
         return self.platform in {
             PlatformCredential.Platform.YOUTUBE,
             PlatformCredential.Platform.GOOGLE_BUSINESS,
@@ -505,6 +524,19 @@ class SocialAccount(models.Model):
             PlatformCredential.Platform.MASTODON,
             PlatformCredential.Platform.INSTAGRAM_LOGIN,
         }
+
+    @property
+    def shares_google_business_grant(self) -> bool:
+        """True when another connected GBP location uses this row's grant.
+
+        Every location picked in one Google sign-in gets the same refresh
+        token, and revoking it (what disconnect does for Google) kills all of
+        them. Compared in Python because the token column is encrypted.
+        """
+        if self.platform != PlatformCredential.Platform.GOOGLE_BUSINESS or not self.oauth_refresh_token:
+            return False
+        others = SocialAccount.objects.filter(platform=self.platform).exclude(pk=self.pk)
+        return any(token == self.oauth_refresh_token for token in others.values_list("oauth_refresh_token", flat=True))
 
     @property
     def revocation_token(self) -> str:

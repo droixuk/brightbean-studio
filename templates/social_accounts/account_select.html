@@ -11,8 +11,13 @@
             {% include "social_accounts/partials/_platform_icon.html" with platform=platform size="6" %}
         </div>
         {% endif %}
+        {% if platform == "google_business" %}
+        <h2 class="text-xl font-semibold text-stone-900">Select Location{{ pages|length|pluralize }}</h2>
+        <p class="text-sm text-stone-500 mt-1">Your Google login manages several {{ platform_label }} listings. Select which ones to connect; each becomes its own channel.</p>
+        {% else %}
         <h2 class="text-xl font-semibold text-stone-900">Select Account{{ pages|length|pluralize }}</h2>
         <p class="text-sm text-stone-500 mt-1">Your {% if platform == "youtube" %}YouTube{% else %}{{ platform|title }}{% endif %} login has access to multiple accounts. Select which one{{ pages|length|pluralize }} to connect.</p>
+        {% endif %}
     </div>
 
     <form method="post" action="{% url 'social_accounts:select_account' %}">
@@ -54,6 +59,10 @@
                     <h3 class="text-sm font-semibold text-stone-900 truncate">{{ page.name }}</h3>
                     {% if page.category %}
                     <p class="text-xs text-stone-400">{{ page.category }}</p>
+                    {% endif %}
+                    {% if platform == "google_business" %}
+                    {% if page.website %}<p class="text-xs text-stone-400 truncate">{{ page.website }}</p>{% endif %}
+                    {% if page.verified is False %}<p class="text-xs text-amber-600 mt-0.5">Not verified (or suspended) on Google: posting may fail until it is.</p>{% endif %}
                     {% endif %}
                     {% if not page.can_publish %}
                     <p class="text-xs text-amber-600 mt-0.5">Missing Facebook content publishing access</p>

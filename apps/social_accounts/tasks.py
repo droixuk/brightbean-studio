@@ -132,6 +132,9 @@ def _check_social_account_health(account_id: str):
                 account.account_name = profile.name
             if profile.handle:
                 account.account_handle = profile.handle
+            if account.platform == "google_business" and isinstance(profile.extra.get("location"), dict):
+                # Address, website and verification change on Google's side.
+                account.platform_metadata = profile.extra["location"]
             if account.connection_status != SocialAccount.ConnectionStatus.TOKEN_EXPIRING:
                 account.connection_status = SocialAccount.ConnectionStatus.CONNECTED
             account.last_error = ""
@@ -166,6 +169,7 @@ def _check_social_account_health(account_id: str):
         "connection_status",
         "last_error",
         "last_health_check_at",
+        "platform_metadata",
         "updated_at",
     ]
     # Tokens were saved inside the shared refresh lock. Saving only metadata

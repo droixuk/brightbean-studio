@@ -108,6 +108,12 @@ def _resolve_publish_credentials(account):
     elif platform == "google_business" and account.account_platform_id.startswith("locations/"):
         # Post to the location that was connected, not the first one listed.
         credentials["location_id"] = account.account_platform_id
+        # And under the account recorded at connect time, so the provider
+        # need not walk every account's locations to find the owner. Rows
+        # connected before it was stored leave it out and the provider searches.
+        gbp_account_id = getattr(account, "google_business_account_id", "")
+        if isinstance(gbp_account_id, str) and gbp_account_id.startswith("accounts/"):
+            credentials["account_id"] = gbp_account_id
     elif platform in ("instagram", "instagram_login"):
         credentials["ig_user_id"] = account.account_platform_id
         if platform == "instagram":

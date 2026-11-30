@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from .base import SocialProvider
@@ -26,8 +28,85 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 ACCOUNTS_API = "https://mybusinessaccountmanagement.googleapis.com/v1"
 BUSINESS_INFO_API = "https://mybusinessbusinessinformation.googleapis.com/v1"
 POSTS_API = "https://mybusiness.googleapis.com/v4"
-#: Location fields read by ``get_profile``. ``locations.list`` requires a mask.
-LOCATION_READ_MASK = "name,title,storefrontAddress,phoneNumbers"
+#: Location fields read by ``list_locations``/``get_profile``. ``locations.list``
+#: requires a mask. ``metadata`` carries ``hasVoiceOfMerchant`` (verified).
+LOCATION_READ_MASK = "name,title,storefrontAddress,phoneNumbers,websiteUri,metadata,openInfo"
+#: Google's maximum ``pageSize`` for ``locations.list``.
+LOCATION_PAGE_SIZE = 100
+
+
+def format_address(address: dict | None) -> str:
+    """One-line storefront address: street lines, then town and postcode."""
+    if not address:
+        return ""
+    parts = [line for line in address.get("addressLines", []) if line]
+    for key in ("locality", "postalCode"):
+        value = address.get(key)
+        if value and value not in parts:
+            parts.append(value)
+    return ", ".join(parts)
+
+
+@dataclass(frozen=True)
+class BusinessLocation:
+    """One Business Profile listing the signed-in Google user can manage.
+
+    ``name`` is the Business Information API name (``locations/123``) and is
+    what a connected ``SocialAccount`` stores as ``account_platform_id``;
+    ``account_name`` (``accounts/456``) is the account that owns it, which the
+    v4 posts API needs in its path.
+    """
+
+    name: str
+    account_name: str
+    title: str
+    address: str = ""
+    website: str = ""
+    phone: str = ""
+    #: ``metadata.hasVoiceOfMerchant``: Google lets this login act for the
+    #: business (verified and not suspended). None when Google omits it.
+    verified: bool | None = None
+    #: ``openInfo.status``: OPEN, CLOSED_PERMANENTLY, CLOSED_TEMPORARILY, or "".
+    open_status: str = ""
+
+    @classmethod
+    def from_api(cls, account_name: str, loc: dict) -> BusinessLocation:
+        metadata = loc.get("metadata") or {}
+        verified = metadata.get("hasVoiceOfMerchant")
+        return cls(
+            name=loc.get("name", ""),
+            account_name=account_name,
+            title=loc.get("title") or loc.get("name", ""),
+            address=format_address(loc.get("storefrontAddress")),
+            website=loc.get("websiteUri", ""),
+            phone=(loc.get("phoneNumbers") or {}).get("primaryPhone", ""),
+            verified=verified if isinstance(verified, bool) else None,
+            open_status=(loc.get("openInfo") or {}).get("status", ""),
+        )
+
+    def metadata(self) -> dict:
+        """The JSON stored on ``SocialAccount.platform_metadata``."""
+        return {
+            "title": self.title,
+            "address": self.address,
+            "website": self.website,
+            "phone": self.phone,
+            "verified": self.verified,
+            "open_status": self.open_status,
+        }
+
+    def to_profile(self) -> AccountProfile:
+        return AccountProfile(
+            platform_id=self.name,
+            name=self.title,
+            handle=None,
+            extra={
+                "address": self.address,
+                "phone": self.phone,
+                "account_id": self.account_name,
+                "location": self.metadata(),
+            },
+        )
 
 
 class GoogleBusinessProvider(SocialProvider):
@@ -170,33 +249,47 @@ class GoogleBusinessProvider(SocialProvider):
 
     def _list_accounts(self, access_token: str) -> list[str]:
         """Return the resource names (``accounts/123``) the user can manage."""
-        resp = self._request(
-            "GET",
-            f"{ACCOUNTS_API}/accounts",
-            access_token=access_token,
-        )
-        return [a["name"] for a in resp.json().get("accounts", []) if a.get("name")]
+        names: list[str] = []
+        page_token = ""
+        while True:
+            resp = self._request(
+                "GET",
+                f"{ACCOUNTS_API}/accounts",
+                access_token=access_token,
+                params={"pageToken": page_token} if page_token else None,
+            )
+            data = resp.json()
+            names.extend(a["name"] for a in data.get("accounts", []) if a.get("name"))
+            page_token = data.get("nextPageToken", "")
+            if not page_token:
+                return names
 
-    def _list_locations(self, access_token: str, account_id: str) -> list[dict]:
-        """Return the locations of one account (first page, up to 100)."""
-        resp = self._request(
-            "GET",
-            f"{BUSINESS_INFO_API}/{account_id}/locations",
-            access_token=access_token,
+    def _iter_locations(self, access_token: str, account_id: str) -> Iterator[dict]:
+        """Yield every location of one account, following ``nextPageToken``."""
+        page_token = ""
+        while True:
             # The Business Information API rejects locations.list without a
             # readMask (400 INVALID_ARGUMENT, "read_mask: Field is required").
-            params={"readMask": LOCATION_READ_MASK, "pageSize": 100},
-        )
-        return resp.json().get("locations", [])
+            params: dict = {"readMask": LOCATION_READ_MASK, "pageSize": LOCATION_PAGE_SIZE}
+            if page_token:
+                params["pageToken"] = page_token
+            resp = self._request(
+                "GET",
+                f"{BUSINESS_INFO_API}/{account_id}/locations",
+                access_token=access_token,
+                params=params,
+            )
+            data = resp.json()
+            yield from data.get("locations", [])
+            page_token = data.get("nextPageToken", "")
+            if not page_token:
+                return
 
-    def _find_location(self, access_token: str, wanted: str | None = None) -> tuple[str, dict] | None:
-        """Return ``(account name, location)``, or None if no account has one.
+    def _list_locations(self, access_token: str, account_id: str) -> list[dict]:
+        """Return every location of one account (all pages)."""
+        return list(self._iter_locations(access_token, account_id))
 
-        Every account is checked, not just the first: the account Google lists
-        first is usually the user's personal one, while the business often
-        belongs to a location group (business account). With ``wanted`` (a
-        ``locations/123`` name) only that location matches.
-        """
+    def _accounts_to_search(self, access_token: str) -> list[str]:
         configured = self.credentials.get("account_id")
         accounts = [configured] if configured else self._list_accounts(access_token)
         if not accounts:
@@ -204,11 +297,50 @@ class GoogleBusinessProvider(SocialProvider):
                 "No Google Business accounts found",
                 platform=self.platform_name,
             )
-        for account_id in accounts:
-            for location in self._list_locations(access_token, account_id):
+        return accounts
+
+    def list_locations(self, access_token: str) -> list[BusinessLocation]:
+        """Every location the user can manage, across all accounts and pages.
+
+        A location reachable through two accounts (a personal account and a
+        location group, say) is listed once, under the first account Google
+        returned it for. With an ``account_id`` credential only that account
+        is searched.
+        """
+        seen: set[str] = set()
+        locations: list[BusinessLocation] = []
+        for account_id in self._accounts_to_search(access_token):
+            for raw in self._iter_locations(access_token, account_id):
+                location = BusinessLocation.from_api(account_id, raw)
+                if location.name and location.name not in seen:
+                    seen.add(location.name)
+                    locations.append(location)
+        return locations
+
+    def _find_location(self, access_token: str, wanted: str | None = None) -> tuple[str, dict] | None:
+        """Return ``(account name, location)``, or None if no account has one.
+
+        Every account is checked, not just the first: the account Google lists
+        first is usually the user's personal one, while the business often
+        belongs to a location group (business account). With ``wanted`` (a
+        ``locations/123`` name) only that location matches. Stops reading
+        pages at the first match.
+        """
+        for account_id in self._accounts_to_search(access_token):
+            for location in self._iter_locations(access_token, account_id):
                 if not wanted or location.get("name") == wanted:
                     return account_id, location
         return None
+
+    def _get_location(self, access_token: str, location_id: str) -> dict:
+        """Read one location by name (``locations/123``) in a single call."""
+        resp = self._request(
+            "GET",
+            f"{BUSINESS_INFO_API}/{location_id}",
+            access_token=access_token,
+            params={"readMask": LOCATION_READ_MASK},
+        )
+        return resp.json()
 
     def _post_parent(self, access_token: str) -> str:
         """Return the v4 parent for local posts, ``accounts/{a}/locations/{l}``.
@@ -237,21 +369,25 @@ class GoogleBusinessProvider(SocialProvider):
     # ------------------------------------------------------------------
 
     def get_profile(self, access_token: str) -> AccountProfile:
-        """Fetch the Google Business account and primary location info."""
+        """Fetch the connected location, or the first one found.
+
+        With a ``location_id`` credential (the publish engine and the health
+        check set it from the connected account) that location is read
+        directly, so checking one of several connected listings never reports
+        a sibling's name. Without it, the first location across all accounts
+        is returned (a fresh connect, the connection-link flow). The profile's
+        ``extra["location"]`` is ``BusinessLocation.metadata()``.
+        """
+        location_id = self.credentials.get("location_id") or ""
+        if location_id.startswith("locations/"):
+            raw = self._get_location(access_token, location_id)
+            account_id = self.credentials.get("account_id") or ""
+            return BusinessLocation.from_api(account_id, raw).to_profile()
+
         found = self._find_location(access_token)
         if found:
             account_id, loc = found
-            name = loc.get("title", loc.get("name", ""))
-            address_obj = loc.get("storefrontAddress", {})
-            address_lines = address_obj.get("addressLines", [])
-            address = ", ".join(address_lines) if address_lines else ""
-            phone = loc.get("phoneNumbers", {}).get("primaryPhone", "")
-            return AccountProfile(
-                platform_id=loc.get("name", account_id),
-                name=name,
-                handle=None,
-                extra={"address": address, "phone": phone, "account_id": account_id},
-            )
+            return BusinessLocation.from_api(account_id, loc).to_profile()
 
         account_id = self.credentials.get("account_id") or self._list_accounts(access_token)[0]
         return AccountProfile(
