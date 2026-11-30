@@ -177,7 +177,17 @@ class TikTokProvider(SocialProvider):
         # (``get_granted_scopes`` is ``None``), so a connection made before
         # these were requested is never flagged as missing scopes; the channel
         # sync falls back to the fields its grant allows instead.
-        return ["video.list", *TIKTOK_PROFILE_SCOPES]
+        #
+        # The profile scopes are only requested when
+        # ``TIKTOK_REQUEST_PROFILE_SCOPES`` is on: TikTok refuses the whole
+        # authorize request when it asks for a scope the developer app has not
+        # added, so turning this on before the portal is updated would break
+        # every new connection.
+        from django.conf import settings
+
+        if getattr(settings, "TIKTOK_REQUEST_PROFILE_SCOPES", False):
+            return ["video.list", *TIKTOK_PROFILE_SCOPES]
+        return ["video.list"]
 
     @property
     def rate_limits(self) -> RateLimitConfig:

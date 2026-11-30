@@ -519,7 +519,8 @@ class TestTikTok:
         with pytest.raises(APIError, match="access_token_invalid"):
             self._provider().get_channel_profile_extras("tok")
 
-    def test_profile_scopes_are_analytics_only(self):
+    def test_profile_scopes_are_analytics_only(self, settings):
+        settings.TIKTOK_REQUEST_PROFILE_SCOPES = True
         provider = self._provider()
         assert {"user.info.profile", "user.info.stats"} <= set(provider.analytics_only_scopes)
         provider.include_analytics_scopes = False

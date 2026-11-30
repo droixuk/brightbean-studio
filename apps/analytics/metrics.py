@@ -62,14 +62,16 @@ PLATFORM_METRICS: dict[str, list[str]] = {
     # YouTube Analytics: views, watch_time, avg_view_pct, likes, comments, shares, subscribers gained.
     "youtube": ["views", "watch_time", "avg_view_pct", "likes", "comments", "shares", "subscribers"],
     # TikTok video metrics: view/like/comment/share counts from /v2/video/query/.
-    # Account-level followers require ``user.info.stats``, which we don't request.
+    # ``followers`` is the daily total the channel-insights sync snapshots
+    # (needs ``user.info.stats``; empty until granted).
     # watch_time is intentionally absent: TikTok has no public per-video
     # Analytics-style endpoint for it yet.
-    "tiktok": ["views", "likes", "comments", "shares", "engagement"],
+    "tiktok": ["views", "likes", "comments", "shares", "followers", "engagement"],
     # Bluesky / AT Protocol post aggregates: like, repost, reply counts (no impressions/views).
     "bluesky": ["likes", "reposts", "replies", "follows"],
     # Threads insights: views, likes, replies, reposts; account follower growth.
-    "threads": ["views", "likes", "replies", "reposts", "follows"],
+    # ``followers`` is the daily total snapshotted by the channel-insights sync.
+    "threads": ["views", "likes", "replies", "reposts", "follows", "followers"],
     # Pinterest pin analytics: impressions, saves, pin clicks, outbound clicks, engagement.
     "pinterest": ["impressions", "saves", "clicks", "outbound", "engagement"],
     # Google Business Profile Performance API: daily profile views (maps +

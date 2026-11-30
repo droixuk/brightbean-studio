@@ -767,3 +767,10 @@ if INTELLIGENCE_ENABLED:
                 f"localhost / 127.0.0.1 dev tunnels) — current value would "
                 f"leak Intelligence API keys in transit."
             )
+
+
+# Ask TikTok for user.info.profile + user.info.stats (bio, verified, follower
+# and like counts on the channel page). Turn on only after both scopes are
+# added to the TikTok developer app (sandbox and production), or TikTok
+# rejects every new connection.
+TIKTOK_REQUEST_PROFILE_SCOPES = env.bool("TIKTOK_REQUEST_PROFILE_SCOPES", default=False)

@@ -34,6 +34,16 @@ class TestGetAuthUrl:
         url = provider.get_auth_url("https://app.example/cb", "state-123")
 
         query = parse_qs(urlsplit(url).query)
+        # Profile scopes are off by default: TikTok rejects the whole
+        # authorize request if the developer app has not added them.
+        assert query["scope"] == ["user.info.basic,video.publish,video.upload,video.list"]
+
+    def test_profile_scopes_requested_when_enabled(self, settings):
+        settings.TIKTOK_REQUEST_PROFILE_SCOPES = True
+        provider = TikTokProvider({"client_key": "k", "client_secret": "s"})
+        url = provider.get_auth_url("https://app.example/cb", "state-123")
+
+        query = parse_qs(urlsplit(url).query)
         assert query["scope"] == [
             "user.info.basic,video.publish,video.upload,video.list,user.info.profile,user.info.stats"
         ]
