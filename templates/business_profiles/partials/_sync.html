@@ -1,0 +1,90 @@
+{% load business_profile_tags %}
+<section class="mb-8">
+    <div class="mb-3">
+        <h3 class="text-sm font-semibold text-stone-900">Changes on Google</h3>
+        <p class="text-xs text-stone-500 mt-0.5">
+            Last synced {% if snapshot.last_synced_at %}{{ snapshot.last_synced_at|date:"j M Y, H:i" }}{% else %}never{% endif %}.
+            Profiles sync automatically every 6 hours.
+        </p>
+    </div>
+    {% if field_rows %}
+    <div class="bg-white rounded-xl border border-stone-200 divide-y divide-stone-100">
+        {% for row in field_rows %}
+        <div class="px-4 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="text-sm font-semibold text-stone-800">{{ row.label }}</span>
+                    {% if row.pending %}<span class="px-2 py-0.5 text-[11px] font-semibold text-sky-700 bg-sky-50 border border-sky-100 rounded-full">Pending with Google</span>{% endif %}
+                    {% if row.google_changed %}<span class="px-2 py-0.5 text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-full">Changed by Google</span>{% endif %}
+                </div>
+                {% if row.google_changed and can_edit and row.editable %}
+                <div class="flex items-center gap-2">
+                    <form method="post" action="{% url 'business_profiles:resolve' workspace_id=workspace_id account_id=account.id %}"
+                          hx-post="{% url 'business_profiles:resolve' workspace_id=workspace_id account_id=account.id %}"
+                          hx-target="#business-profile" hx-select="#business-profile" hx-swap="outerHTML">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="{{ row.field }}">
+                        <input type="hidden" name="action" value="accept">
+                        <button type="submit" class="px-3 py-1 text-xs font-semibold text-white bg-orange-500 rounded-full hover:bg-orange-600 cursor-pointer">Accept Google's value</button>
+                    </form>
+                    <form method="post" action="{% url 'business_profiles:resolve' workspace_id=workspace_id account_id=account.id %}"
+                          hx-post="{% url 'business_profiles:resolve' workspace_id=workspace_id account_id=account.id %}"
+                          hx-target="#business-profile" hx-select="#business-profile" hx-swap="outerHTML">
+                        {% csrf_token %}
+                        <input type="hidden" name="field" value="{{ row.field }}">
+                        <input type="hidden" name="action" value="keep">
+                        <button type="submit" class="px-3 py-1 text-xs font-semibold text-stone-700 bg-stone-100 rounded-full hover:bg-stone-200 cursor-pointer">Keep ours</button>
+                    </form>
+                </div>
+                {% elif row.google_changed and not row.editable %}
+                <span class="text-xs text-stone-400">Review in Google Business Profile</span>
+                {% endif %}
+            </div>
+            {% if row.google_changed %}
+            <dl class="mt-2 grid gap-1 sm:grid-cols-2 text-xs">
+                <div><dt class="text-stone-400">Ours</dt><dd class="text-stone-700 break-words">{{ row.ours|gbp_value:row.field }}</dd></div>
+                <div><dt class="text-stone-400">Google's</dt><dd class="text-stone-700 break-words">{{ row.google|gbp_value:row.field }}</dd></div>
+            </dl>
+            {% elif row.pending %}
+            <p class="mt-1 text-xs text-stone-500">Our edit is waiting for Google's review: {{ row.ours|gbp_value:row.field }}</p>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <div class="px-4 py-3 rounded-xl bg-stone-50 border border-stone-200 text-sm text-stone-600">
+        Everything matches: no pending edits and no changes made by Google.
+    </div>
+    {% endif %}
+</section>
+
+<section>
+    <div class="mb-3">
+        <h3 class="text-sm font-semibold text-stone-900">Recent edits from Brightbean</h3>
+    </div>
+    {% if changes %}
+    <div class="bg-white rounded-xl border border-stone-200 divide-y divide-stone-100">
+        {% for change in changes %}
+        <div class="px-4 py-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-sm text-stone-800">
+                    <span class="font-semibold">{{ change.get_kind_display }}</span>
+                    <span class="text-stone-500">&middot; {{ change.fields|field_labels }}</span>
+                </p>
+                <span class="px-2 py-0.5 text-[11px] font-semibold rounded-full
+                    {% if change.status == 'accepted' %}text-green-800 bg-green-50
+                    {% elif change.status == 'pending' %}text-sky-700 bg-sky-50
+                    {% elif change.status == 'superseded' %}text-stone-600 bg-stone-100
+                    {% else %}text-red-700 bg-red-50{% endif %}">{{ change.get_status_display }}</span>
+            </div>
+            <p class="text-xs text-stone-400 mt-0.5">
+                {{ change.created_at|date:"j M Y, H:i" }}{% if change.user %} &middot; {{ change.user.name|default:change.user.email }}{% endif %}
+            </p>
+            {% if change.message %}<p class="text-xs mt-1 {% if change.status == 'error' or change.status == 'rejected' %}text-red-600{% else %}text-stone-500{% endif %}">{{ change.message }}</p>{% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    {% else %}
+    <p class="text-sm text-stone-400">No edits made from Brightbean yet.</p>
+    {% endif %}
+</section>

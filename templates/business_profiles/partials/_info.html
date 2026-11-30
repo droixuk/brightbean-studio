@@ -1,0 +1,135 @@
+{{ description|json_script:"bp-description" }}
+{{ primary_category|json_script:"bp-primary-category" }}
+{{ additional_categories|json_script:"bp-additional-categories" }}
+<form method="post" action="{% url 'business_profiles:save_info' workspace_id=workspace_id account_id=account.id %}"
+      hx-post="{% url 'business_profiles:save_info' workspace_id=workspace_id account_id=account.id %}"
+      hx-target="#business-profile" hx-select="#business-profile" hx-swap="outerHTML"
+      x-data="bpInfoEditor('{% url 'business_profiles:category_search' workspace_id=workspace_id account_id=account.id %}')"
+      @submit="saving = true" class="space-y-6">
+    {% csrf_token %}
+    <input type="hidden" name="primary_category" :value="primary.name || ''">
+    <input type="hidden" name="additional_categories" :value="JSON.stringify(additional.map(c => c.name))">
+    <fieldset {% if not can_edit %}disabled{% endif %} class="space-y-6 min-w-0">
+    <div>
+        <div class="flex items-baseline justify-between mb-1.5">
+            <label for="bp-description-input" class="block text-sm font-semibold text-stone-700">Description</label>
+            <span class="text-xs" :class="description.length > {{ max_description }} ? 'text-red-600 font-semibold' : 'text-stone-400'" x-text="description.length + ' / {{ max_description }}'"></span>
+        </div>
+        <textarea id="bp-description-input" name="description" rows="5" x-model="description"
+                  class="w-full px-4 py-2.5 text-sm border-2 border-stone-200 rounded-xl bg-white text-stone-900 placeholder-stone-400 focus:border-orange-500 focus:ring-0 focus:outline-none transition-colors"
+                  placeholder="What the business does, in your own words. No links or promotions."></textarea>
+    </div>
+
+    <div class="grid gap-4 sm:grid-cols-2">
+        <div>
+            <label for="bp-phone" class="block text-sm font-semibold text-stone-700 mb-1.5">Primary phone</label>
+            <input type="tel" id="bp-phone" name="primary_phone" value="{{ primary_phone }}" placeholder="+44 20 7946 0000"
+                   class="w-full px-4 py-2.5 text-sm border-2 border-stone-200 rounded-xl bg-white text-stone-900 placeholder-stone-400 focus:border-orange-500 focus:ring-0 focus:outline-none transition-colors">
+        </div>
+        <div>
+            <label for="bp-website" class="block text-sm font-semibold text-stone-700 mb-1.5">Website</label>
+            <input type="url" id="bp-website" name="website" value="{{ website }}" placeholder="https://example.com"
+                   class="w-full px-4 py-2.5 text-sm border-2 border-stone-200 rounded-xl bg-white text-stone-900 placeholder-stone-400 focus:border-orange-500 focus:ring-0 focus:outline-none transition-colors">
+        </div>
+    </div>
+
+    <div>
+        <p class="block text-sm font-semibold text-stone-700 mb-1.5">Categories</p>
+        <div class="flex flex-wrap items-center gap-2 mb-3">
+            <span x-show="primary.name" class="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-orange-700 bg-orange-50 border border-orange-200 rounded-full">
+                <span>Primary:</span><span x-text="primary.displayName || primary.name"></span>
+            </span>
+            <span x-show="!primary.name" class="text-xs text-red-600">No primary category</span>
+            <template x-for="(cat, i) in additional" :key="cat.name">
+                <span class="inline-flex items-center gap-1 px-3 py-1 text-xs text-stone-700 bg-stone-100 rounded-full">
+                    <span x-text="cat.displayName || cat.name"></span>
+                    <button type="button" @click="additional.splice(i, 1)" class="text-stone-400 hover:text-red-500 cursor-pointer" title="Remove">&times;</button>
+                </span>
+            </template>
+        </div>
+        <div class="relative max-w-md">
+            <input type="search" x-model="query" @input.debounce.400ms="search()" @keydown.enter.prevent="search()" placeholder="Search Google categories…"
+                   class="w-full px-4 py-2 text-sm border-2 border-stone-200 rounded-xl bg-white text-stone-900 placeholder-stone-400 focus:border-orange-500 focus:ring-0 focus:outline-none transition-colors"
+                   aria-label="Search categories">
+            <p x-show="searching" class="text-xs text-stone-400 mt-1">Searching…</p>
+            <p x-show="searchError" x-text="searchError" class="text-xs text-red-600 mt-1"></p>
+            <div x-show="results.length" @click.away="results = []" class="absolute z-10 mt-1 w-full bg-white rounded-xl shadow-xl border border-stone-200 max-h-72 overflow-y-auto">
+                <template x-for="cat in results" :key="cat.name">
+                    <div class="flex items-center justify-between gap-2 px-3 py-2 hover:bg-stone-50">
+                        <span class="text-sm text-stone-800" x-text="cat.displayName"></span>
+                        <span class="flex gap-1 flex-shrink-0">
+                            <button type="button" @click="setPrimary(cat)" class="px-2 py-0.5 text-[11px] font-semibold text-orange-700 bg-orange-50 rounded-full hover:bg-orange-100 cursor-pointer">Primary</button>
+                            <button type="button" @click="addAdditional(cat)" :disabled="additional.length >= 9" class="px-2 py-0.5 text-[11px] font-semibold text-stone-700 bg-stone-100 rounded-full hover:bg-stone-200 cursor-pointer disabled:opacity-50">Add</button>
+                        </span>
+                    </div>
+                </template>
+            </div>
+        </div>
+        <p class="text-xs text-stone-400 mt-1.5">One primary and up to 9 additional categories. Changing categories can change which attributes and hours types Google offers.</p>
+    </div>
+    </fieldset>
+
+    {% if can_edit %}
+    <div class="flex items-center gap-3 pt-2 border-t border-stone-100">
+        <button type="submit" :disabled="saving || description.length > {{ max_description }}" class="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-orange-500 rounded-full hover:bg-orange-600 transition-colors cursor-pointer disabled:opacity-50">
+            <span x-text="saving ? 'Saving…' : 'Save profile info'">Save profile info</span>
+        </button>
+        <p class="text-xs text-stone-400">All changed fields go to Google in one edit.</p>
+    </div>
+    {% endif %}
+</form>
+
+<!-- Attributes -->
+<form method="post" action="{% url 'business_profiles:save_attributes' workspace_id=workspace_id account_id=account.id %}"
+      hx-post="{% url 'business_profiles:save_attributes' workspace_id=workspace_id account_id=account.id %}"
+      hx-target="#business-profile" hx-select="#business-profile" hx-swap="outerHTML"
+      x-data="{ saving: false }" @submit="saving = true" class="mt-10 space-y-4">
+    {% csrf_token %}
+    <div>
+        <h3 class="text-sm font-semibold text-stone-900">Attributes</h3>
+        <p class="text-xs text-stone-500 mt-0.5">Facts Google shows about the business, such as accessibility or payment options. The list comes from Google and depends on the categories.</p>
+    </div>
+    {% if attribute_groups %}
+    <fieldset {% if not can_edit %}disabled{% endif %} class="space-y-4 min-w-0">
+        {% for group in attribute_groups %}
+        <div class="bg-white rounded-xl border border-stone-200">
+            <p class="px-4 py-2.5 text-xs font-semibold text-stone-700 uppercase tracking-wider border-b border-stone-100">{{ group.group }}</p>
+            <div class="divide-y divide-stone-100">
+                {% for f in group.fields %}
+                <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                    <label for="attr-{{ f.name|slugify }}" class="text-sm text-stone-800">{{ f.label }}</label>
+                    {% if f.type == "BOOL" %}
+                    <select id="attr-{{ f.name|slugify }}" name="attr:{{ f.name }}" class="px-3 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none">
+                        <option value="" {% if not f.value %}selected{% endif %}>Not set</option>
+                        <option value="true" {% if f.value == "true" %}selected{% endif %}>Yes</option>
+                        <option value="false" {% if f.value == "false" %}selected{% endif %}>No</option>
+                    </select>
+                    {% elif f.type == "ENUM" %}
+                    <select id="attr-{{ f.name|slugify }}" name="attr:{{ f.name }}" class="px-3 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none">
+                        <option value="" {% if not f.value %}selected{% endif %}>Not set</option>
+                        {% for option in f.options %}
+                        <option value="{{ option.value }}" {% if f.value == option.value %}selected{% endif %}>{{ option.label }}</option>
+                        {% endfor %}
+                    </select>
+                    {% else %}
+                    <input type="url" id="attr-{{ f.name|slugify }}" name="attr:{{ f.name }}" value="{{ f.value }}" placeholder="https://"
+                           class="w-full sm:w-72 px-3 py-1.5 text-sm border border-stone-200 rounded-lg bg-white text-stone-900 focus:border-orange-500 focus:outline-none">
+                    {% endif %}
+                </div>
+                {% endfor %}
+            </div>
+        </div>
+        {% endfor %}
+    </fieldset>
+    {% if skipped_attributes %}
+    <p class="text-xs text-stone-400">{{ skipped_attributes }} more attribute{{ skipped_attributes|pluralize }} of other kinds can be edited in Google Business Profile.</p>
+    {% endif %}
+    {% if can_edit %}
+    <button type="submit" :disabled="saving" class="inline-flex items-center gap-1.5 px-5 py-2 text-sm font-semibold text-white bg-orange-500 rounded-full hover:bg-orange-600 transition-colors cursor-pointer disabled:opacity-50">
+        <span x-text="saving ? 'Saving…' : 'Save attributes'">Save attributes</span>
+    </button>
+    {% endif %}
+    {% else %}
+    <p class="text-sm text-stone-400">Google offers no editable attributes for this location yet{% if can_edit %}, or they have not been loaded. Use Sync now to reload them{% endif %}.</p>
+    {% endif %}
+</form>

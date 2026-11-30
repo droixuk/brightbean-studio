@@ -1,0 +1,142 @@
+<script nonce="{{ request.csp_nonce }}">
+    /* Business profile editors (Alpine components). Data comes from the
+       json_script blocks inside #business-profile, which HTMX replaces after
+       every save, so each component re-reads it when Alpine re-initialises. */
+    function bpData(id, fallback) {
+        const el = document.getElementById(id);
+        if (!el) return fallback;
+        try { return JSON.parse(el.textContent); } catch (e) { return fallback; }
+    }
+    function bpCopyDays(days) {
+        return days.map(d => ({ day: d.day, label: d.label, closed: d.closed, ranges: d.ranges.map(r => ({ open: r.open, close: r.close })) }));
+    }
+    function bpHoursEditor() {
+        return {
+            saving: false,
+            days: bpData('bp-regular-days', []),
+            more: bpData('bp-more-hours', []).map(m => ({ hoursTypeId: m.hoursTypeId, days: m.days })),
+            types: bpData('bp-more-types', []),
+            newType: '',
+            toggle(day) {
+                day.closed = !day.closed;
+                if (!day.closed && !day.ranges.length) day.ranges.push({ open: '09:00', close: '17:00' });
+            },
+            addRange(day) {
+                const last = day.ranges[day.ranges.length - 1];
+                day.ranges.push(last ? { open: last.close, close: '22:00' } : { open: '09:00', close: '17:00' });
+            },
+            removeRange(day, i) {
+                day.ranges.splice(i, 1);
+                if (!day.ranges.length) day.closed = true;
+            },
+            copyToAll(day) {
+                this.days.forEach(d => {
+                    if (d !== day) { d.closed = day.closed; d.ranges = day.ranges.map(r => ({ open: r.open, close: r.close })); }
+                });
+            },
+            typeLabel(id) {
+                const t = this.types.find(t => t.hoursTypeId === id);
+                return t ? t.displayName : id.replace(/_/g, ' ').toLowerCase().replace(/^./, c => c.toUpperCase());
+            },
+            availableTypes() {
+                return this.types.filter(t => !this.more.some(m => m.hoursTypeId === t.hoursTypeId));
+            },
+            addMore() {
+                if (!this.newType) return;
+                this.more.push({ hoursTypeId: this.newType, days: bpCopyDays(this.days) });
+                this.newType = '';
+            },
+            removeMore(i) { this.more.splice(i, 1); },
+        };
+    }
+    function bpHolidayEditor() {
+        const pad = n => String(n).padStart(2, '0');
+        const now = new Date();
+        return {
+            saving: false,
+            today: now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()),
+            regular: bpData('bp-regular-days', []),
+            rows: bpData('bp-holiday-rows', []).map(r => ({
+                iso: r.iso, name: r.name, existing: r.existing, normal: r.normal, mode: r.mode, choice: '',
+                ranges: (r.ranges || []).map(x => ({ open: x.open, close: x.close })),
+            })),
+            newDate: '',
+            formatDate(iso) {
+                return new Date(iso + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+            },
+            normalFor(row) {
+                if (row.normal) return row.normal;
+                const weekday = (new Date(row.iso + 'T12:00:00').getDay() + 6) % 7;
+                const day = this.regular[weekday];
+                if (!day) return '';
+                return day.closed || !day.ranges.length ? 'Closed' : day.ranges.map(r => r.open + '-' + r.close).join(', ');
+            },
+            addDate() {
+                if (!this.newDate || this.newDate < this.today) return;
+                const existing = this.rows.find(r => r.iso === this.newDate);
+                if (existing) { existing.choice = existing.choice || 'closed'; this.newDate = ''; return; }
+                this.rows.push({ iso: this.newDate, name: '', existing: '', normal: '', mode: '', choice: 'closed', ranges: [{ open: '10:00', close: '16:00' }] });
+                this.rows.sort((a, b) => a.iso.localeCompare(b.iso));
+                this.newDate = '';
+            },
+            entries() {
+                return this.rows.filter(r => r.choice).map(r => ({ date: r.iso, mode: r.choice, ranges: r.choice === 'custom' ? r.ranges : [] }));
+            },
+            longRun() {
+                const closed = this.rows
+                    .filter(r => r.choice === 'closed' || (r.choice === '' && r.mode === 'closed'))
+                    .map(r => new Date(r.iso + 'T12:00:00').getTime())
+                    .sort((a, b) => a - b);
+                let best = 0, run = 0, prev = null;
+                for (const t of closed) {
+                    run = prev !== null && Math.round((t - prev) / 86400000) === 1 ? run + 1 : 1;
+                    best = Math.max(best, run);
+                    prev = t;
+                }
+                return best >= 7 ? best : 0;
+            },
+        };
+    }
+    function bpInfoEditor(searchUrl) {
+        return {
+            saving: false,
+            description: bpData('bp-description', '') || '',
+            primary: bpData('bp-primary-category', {}) || {},
+            additional: bpData('bp-additional-categories', []) || [],
+            query: '',
+            results: [],
+            searching: false,
+            searchError: '',
+            async search() {
+                const q = this.query.trim();
+                if (q.length < 2) { this.results = []; return; }
+                this.searching = true;
+                this.searchError = '';
+                try {
+                    const response = await fetch(searchUrl + '?q=' + encodeURIComponent(q), { headers: { 'Accept': 'application/json' } });
+                    const data = await response.json();
+                    this.results = data.results || [];
+                    this.searchError = data.error || (this.results.length ? '' : 'No categories match.');
+                } catch (e) {
+                    this.searchError = 'Category search failed. Try again.';
+                } finally {
+                    this.searching = false;
+                }
+            },
+            setPrimary(cat) {
+                if (this.primary.name && this.primary.name !== cat.name && this.additional.length < 9
+                    && !this.additional.some(a => a.name === this.primary.name)) {
+                    this.additional.unshift(this.primary);
+                }
+                this.additional = this.additional.filter(a => a.name !== cat.name);
+                this.primary = cat;
+                this.results = [];
+                this.query = '';
+            },
+            addAdditional(cat) {
+                if (cat.name === this.primary.name || this.additional.some(a => a.name === cat.name) || this.additional.length >= 9) return;
+                this.additional.push(cat);
+            },
+        };
+    }
+</script>
