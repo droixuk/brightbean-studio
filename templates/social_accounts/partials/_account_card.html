@@ -11,7 +11,7 @@ Usage: {% include "social_accounts/partials/_account_card.html" with account=acc
             <img src="{{ account.avatar_url }}" alt="{{ account.account_name|default:account.account_handle }}" class="w-11 h-11 rounded-full object-cover ring-2 ring-stone-100">
             {% else %}
             <div class="w-11 h-11 rounded-full bg-stone-100 flex items-center justify-center text-stone-400">
-                {% if account.platform == "youtube" %}<span class="font-semibold">{{ account.account_name|default:account.account_handle|make_list|first|upper }}</span>{% else %}{% include "social_accounts/partials/_platform_icon.html" with platform=account.platform size="5" %}{% endif %}
+                {% include "social_accounts/partials/_platform_icon.html" with platform=account.platform size="5" %}
             </div>
             {% endif %}
         </div>
@@ -21,7 +21,7 @@ Usage: {% include "social_accounts/partials/_account_card.html" with account=acc
             <div class="flex items-center gap-2 mb-1">
                 <h3 class="text-sm font-semibold text-stone-900 truncate">{{ account.account_name|default:account.account_handle }}</h3>
                 <span class="flex-shrink-0 text-stone-400">
-                    {% if account.platform == "youtube" %}<a href="https://www.youtube.com/channel/{{ account.account_platform_id|urlencode }}" target="_blank" rel="noopener noreferrer" class="text-xs font-medium text-stone-500 underline underline-offset-2">YouTube</a>{% else %}{% include "social_accounts/partials/_platform_icon.html" with platform=account.platform size="4" %}{% endif %}
+                    {% if account.platform == "youtube" %}<a href="https://www.youtube.com/channel/{{ account.account_platform_id|urlencode }}" target="_blank" rel="noopener noreferrer" class="text-red-600" title="Open on YouTube">{% include "social_accounts/partials/_platform_icon.html" with platform=account.platform size="4" %}</a>{% else %}{% include "social_accounts/partials/_platform_icon.html" with platform=account.platform size="4" %}{% endif %}
                 </span>
             </div>
             {% if account.account_handle %}

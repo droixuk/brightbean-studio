@@ -46,7 +46,7 @@
                 <img src="{{ page.picture }}" alt="{{ page.name }}" class="w-10 h-10 rounded-full object-cover ring-2 ring-stone-100">
                 {% else %}
                 <div class="w-10 h-10 rounded-full bg-stone-100 flex items-center justify-center text-stone-400">
-                    {% if platform == "youtube" %}<span class="text-xs font-semibold">{{ page.name|make_list|first|upper }}</span>{% else %}{% include "social_accounts/partials/_platform_icon.html" with platform=platform size="5" %}{% endif %}
+                    {% include "social_accounts/partials/_platform_icon.html" with platform=platform size="5" %}
                 </div>
                 {% endif %}
 

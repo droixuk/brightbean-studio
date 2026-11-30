@@ -1,8 +1,7 @@
 """Sidebar "Connect channels" suggestions.
 
-Every suggestion row carries the same icon slot so the labels line up. YouTube's
-slot holds the connect page's generic video glyph rather than the logo (policy
-III.F.2.a), including after the workspace's only YouTube channel was disconnected.
+Every suggestion row carries the same icon slot so the labels line up, YouTube's
+included (its logo), also after the workspace's only YouTube channel was disconnected.
 """
 
 import re
@@ -18,7 +17,7 @@ from apps.social_accounts.models import PlatformVisibility, SocialAccount
 from apps.workspaces.models import Workspace
 
 ICON_SLOT = '<div class="relative flex-shrink-0">'
-VIDEO_GLYPH = 'd="M15.75 10.5l4.72-4.72'
+YOUTUBE_LOGO = 'aria-label="YouTube"'
 PLUS_BADGE = '<div class="absolute -bottom-1 -right-1 w-2.5 h-2.5 rounded-full bg-orange-500'
 
 
@@ -61,6 +60,4 @@ class SidebarConnectChannelsTests(TestCase):
         for label, row in rows.items():
             self.assertIn(ICON_SLOT, row, label)
             self.assertIn(PLUS_BADGE, row, label)
-        self.assertIn(VIDEO_GLYPH, rows["YouTube"])
-        self.assertNotIn("youtube-label", rows["YouTube"])
-        self.assertNotIn("icon-red.png", rows["YouTube"])
+        self.assertIn(YOUTUBE_LOGO, rows["YouTube"])

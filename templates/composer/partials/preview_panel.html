@@ -11,7 +11,7 @@ Each preview renders its own media_items: the account's own media when it has so
 
         <!-- Platform label + char badge -->
         <div class="px-3.5 py-2 border-b flex items-center gap-2" style="border-color: #E7E5E4;">
-            {% if p.account.platform != "youtube" %}{% include "partials/_platform_icon.html" with platform=p.account.platform size="sm" %}{% endif %}
+            {% include "partials/_platform_icon.html" with platform=p.account.platform size="sm" %}
             <span class="text-[11px] font-semibold text-stone-500 flex-1">{% if p.account.platform == "youtube" %}YouTube{% else %}{{ p.account.platform|title }}{% endif %} Preview</span>
             {% if p.has_media_override %}
             <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-orange-50 text-orange-700" title="This platform publishes its own media instead of the post's">Own media</span>
