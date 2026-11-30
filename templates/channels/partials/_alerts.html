@@ -1,0 +1,50 @@
+{% comment %}
+Alert strip: only the alerts that apply (services.channel_alerts). Actions
+are chosen here per alert key so the permission checks stay in templates.
+{% endcomment %}
+{% if alerts %}
+<div id="channel-alerts" class="space-y-2 mb-5">
+    {% for alert in alerts %}
+    <div class="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 px-4 py-3 rounded-xl border text-sm
+        {% if alert.level == 'danger' %}bg-red-50 border-red-200 text-red-800{% elif alert.level == 'warning' %}bg-amber-50 border-amber-200 text-amber-900{% else %}bg-stone-50 border-stone-200 text-stone-700{% endif %}"
+         data-alert="{{ alert.key }}">
+        <div class="flex items-start gap-2.5 flex-1 min-w-0">
+            {% if alert.level == 'danger' %}
+            <svg class="w-4 h-4 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+            {% elif alert.level == 'warning' %}
+            <svg class="w-4 h-4 mt-0.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M12 8v4m0 4h.01"/></svg>
+            {% else %}
+            <svg class="w-4 h-4 mt-0.5 flex-shrink-0 text-stone-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2"><circle cx="12" cy="12" r="9"/><path stroke-linecap="round" d="M12 16v-4m0-4h.01"/></svg>
+            {% endif %}
+            <p class="min-w-0"><span class="font-semibold">{{ alert.title }}.</span> <span class="opacity-90">{{ alert.body }}</span></p>
+        </div>
+        <div class="flex items-center gap-2 flex-shrink-0 sm:ml-auto">
+            {% if alert.key == "reconnect" or alert.key == "token_expiring" %}
+                {% if can_manage %}
+                <form method="post" action="{% url 'social_accounts:reconnect' workspace_id=workspace_id account_id=account.id %}">
+                    {% csrf_token %}
+                    <button type="submit" class="px-3 py-1 text-xs font-semibold text-orange-700 bg-white border border-orange-200 rounded-full hover:bg-orange-50 cursor-pointer">Reconnect</button>
+                </form>
+                {% else %}
+                <span class="text-xs opacity-80">Ask a workspace manager to reconnect.</span>
+                {% endif %}
+            {% elif alert.key == "failed" %}
+                <a href="{{ page_url }}?tab=queue&status=failed" class="px-3 py-1 text-xs font-semibold bg-white border border-red-200 rounded-full hover:bg-red-100">Review failed</a>
+            {% elif alert.key == "approval" %}
+                <a href="{{ page_url }}?tab=queue&status=approval" class="px-3 py-1 text-xs font-semibold bg-white border border-stone-200 rounded-full hover:bg-stone-100">View</a>
+            {% elif alert.key == "paused" and can_manage %}
+                <form method="post" action="{% url 'channels:set_paused' workspace_id=workspace_id account_id=account.id %}"
+                      hx-post="{% url 'channels:set_paused' workspace_id=workspace_id account_id=account.id %}"
+                      hx-target="#channel-page" hx-select="#channel-page" hx-swap="outerHTML">
+                    {% csrf_token %}
+                    <input type="hidden" name="paused" value="0">
+                    <button type="submit" class="px-3 py-1 text-xs font-semibold bg-white border border-amber-200 rounded-full hover:bg-amber-100 cursor-pointer">Resume</button>
+                </form>
+            {% elif alert.key == "empty_week" and perms.create_posts %}
+                <a href="{{ compose_url }}" class="px-3 py-1 text-xs font-semibold text-orange-700 bg-white border border-orange-200 rounded-full hover:bg-orange-50">Schedule a post</a>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% endif %}

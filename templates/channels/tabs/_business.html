@@ -1,0 +1,12 @@
+{% comment %}
+Business profile tab (Google Business locations only): a read-only summary and
+a link to the full editor at business_profiles:profile.
+{% endcomment %}
+<section class="rounded-xl border border-stone-200 bg-white p-5">
+    {% if gbp %}
+    {% include "channels/partials/_gbp_summary.html" %}
+    {% endif %}
+    <p class="mt-4 text-xs text-stone-500">
+        Hours, holiday hours, profile info and attributes are edited on the business profile page{% if not can_manage %} (editing needs permission to manage social accounts){% endif %}.
+    </p>
+</section>

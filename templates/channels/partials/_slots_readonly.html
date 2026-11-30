@@ -1,0 +1,23 @@
+{% comment %}
+Read-only posting slots for members who cannot manage the schedule.
+Context: account (posting_slots prefetched).
+{% endcomment %}
+{% load social_accounts_tags %}
+{% get_posting_slots_display account as slot_days %}
+<div class="grid grid-cols-7 gap-1 text-center" id="slots-readonly-{{ account.id }}">
+    {% for day in slot_days %}
+    <div class="min-w-0">
+        <div class="text-[11px] font-semibold text-stone-500 py-1.5 border-b border-stone-100">{{ day.short_name }}</div>
+        <div class="pt-2 space-y-1">
+            {% for slot in day.slots %}
+            <div class="text-xs tabular-nums {% if slot.is_active %}text-stone-700{% else %}text-stone-300 line-through{% endif %}">{{ slot.time|time:"H:i" }}</div>
+            {% empty %}
+            <div class="text-xs text-stone-300">—</div>
+            {% endfor %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% if not account.posting_slots.all %}
+<p class="mt-3 text-xs text-stone-400 text-center">No posting slots set for this channel yet.</p>
+{% endif %}
