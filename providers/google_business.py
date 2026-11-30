@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+from datetime import date, datetime
 from urllib.parse import urlencode
 
 from .base import SocialProvider
 from .exceptions import OAuthError, PublishError
 from .types import (
+    AccountMetrics,
     AccountProfile,
     AuthType,
     MediaType,
@@ -335,3 +338,207 @@ class GoogleBusinessProvider(SocialProvider):
                 "raw": data,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Account insights (Business Profile Performance API)
+    #
+    # Kept together at the end of the class: account-level daily metrics and
+    # monthly search keywords. ``get_account_metrics`` is the generic
+    # SocialProvider entry point; the analytics sync calls
+    # ``get_location_daily_metrics`` directly so a whole window costs one call.
+    # ------------------------------------------------------------------
+
+    # The Performance API answers for any [start, end] window, day by day.
+    account_metrics_supports_date_range = True
+
+    def get_location_daily_metrics(
+        self, access_token: str, location_id: str, start: date, end: date
+    ) -> list[GBPDailyMetrics]:
+        """Daily Performance API metrics for one location, oldest day first.
+
+        One ``fetchMultiDailyMetricsTimeSeries`` call covers every metric and
+        the whole window. Google leaves ``value`` out of a day with no activity,
+        and also out of the most recent days it has not processed yet (the data
+        lags a few days). Both read as 0 here; ``reported`` says whether the day
+        carried any value at all, so the caller can tell a quiet day from an
+        unprocessed one at the end of the window.
+        """
+        resp = self._request(
+            "GET",
+            f"{PERFORMANCE_API}/{_location_resource(location_id)}:fetchMultiDailyMetricsTimeSeries",
+            access_token=access_token,
+            params=_daily_metrics_params(start, end),
+        )
+        return _parse_daily_metrics(resp.json())
+
+    def get_account_metrics(self, access_token: str, date_range: tuple[datetime, datetime]) -> AccountMetrics:
+        """Totals over ``date_range`` for the configured location.
+
+        ``impressions`` is the sum of the four maps/search impression series
+        (Google's "Business Profile views"); every catalog value, including
+        that sum as ``profile_views``, also rides in ``extra``.
+        """
+        location_id = self.credentials.get("location_id")
+        if not location_id:
+            raise PublishError(
+                "No Google Business location configured for account metrics",
+                platform=self.platform_name,
+                retryable=False,
+            )
+        start, end = date_range
+        totals = dict.fromkeys(GBP_METRIC_KEYS, 0)
+        for day in self.get_location_daily_metrics(access_token, location_id, start.date(), end.date()):
+            for key, value in day.metrics.items():
+                totals[key] += value
+        return AccountMetrics(
+            followers=None,
+            impressions=totals["profile_views"],
+            extra={**totals, "raw_insights": {"source": GBP_PERFORMANCE_SOURCE}},
+        )
+
+    def get_search_keywords(
+        self,
+        access_token: str,
+        location_id: str,
+        start_month: date,
+        end_month: date,
+        *,
+        page_size: int = 100,
+    ) -> list[GBPSearchKeyword]:
+        """Search terms that showed the profile over whole months, biggest first.
+
+        Only the first page is read (``page_size`` up to 100): the UI shows a
+        top-N table. Low-volume terms come back as a threshold ("<15") instead
+        of a count and sort after every exact count.
+        """
+        resp = self._request(
+            "GET",
+            f"{PERFORMANCE_API}/{_location_resource(location_id)}/searchkeywords/impressions/monthly",
+            access_token=access_token,
+            params={
+                "monthlyRange.start_month.year": start_month.year,
+                "monthlyRange.start_month.month": start_month.month,
+                "monthlyRange.end_month.year": end_month.year,
+                "monthlyRange.end_month.month": end_month.month,
+                "pageSize": page_size,
+            },
+        )
+        return _parse_search_keywords(resp.json())
+
+
+# ----------------------------------------------------------------------
+# Account insights helpers (Business Profile Performance API)
+# ----------------------------------------------------------------------
+
+PERFORMANCE_API = "https://businessprofileperformance.googleapis.com/v1"
+#: ``raw.source`` marker on analytics rows written from the Performance API.
+GBP_PERFORMANCE_SOURCE = "gbp_performance"
+
+#: Performance API ``DailyMetric`` → analytics catalog key. The four
+#: impression series are also summed into ``profile_views``. The deprecated
+#: BUSINESS_CONVERSATIONS / BUSINESS_FOOD_ORDERS are deliberately not requested.
+GBP_DAILY_METRICS: dict[str, str] = {
+    "BUSINESS_IMPRESSIONS_DESKTOP_MAPS": "maps_views",
+    "BUSINESS_IMPRESSIONS_MOBILE_MAPS": "maps_views",
+    "BUSINESS_IMPRESSIONS_DESKTOP_SEARCH": "search_views",
+    "BUSINESS_IMPRESSIONS_MOBILE_SEARCH": "search_views",
+    "WEBSITE_CLICKS": "website_clicks",
+    "CALL_CLICKS": "calls",
+    "BUSINESS_DIRECTION_REQUESTS": "directions",
+    "BUSINESS_BOOKINGS": "bookings",
+}
+GBP_METRIC_KEYS: tuple[str, ...] = (
+    "profile_views",
+    "search_views",
+    "maps_views",
+    "website_clicks",
+    "calls",
+    "directions",
+    "bookings",
+)
+
+
+@dataclass(frozen=True)
+class GBPDailyMetrics:
+    """One location-day: every ``GBP_METRIC_KEYS`` value (0 when absent)."""
+
+    day: date
+    metrics: dict[str, int]
+    reported: bool = False
+
+
+@dataclass(frozen=True)
+class GBPSearchKeyword:
+    """A monthly search term: an exact ``value``, or a ``threshold`` ("<N")."""
+
+    keyword: str
+    value: int | None = None
+    threshold: int | None = None
+
+
+def _location_resource(location_id: str) -> str:
+    """``locations/{id}`` from a bare id, ``locations/{id}`` or a v4 path."""
+    location_id = location_id.strip("/")
+    if "locations/" in location_id:
+        return "locations/" + location_id.split("locations/", 1)[1]
+    return f"locations/{location_id}"
+
+
+def _daily_metrics_params(start: date, end: date) -> dict:
+    # httpx repeats a key whose value is a list: dailyMetrics=A&dailyMetrics=B.
+    return {
+        "dailyMetrics": list(GBP_DAILY_METRICS),
+        "dailyRange.start_date.year": start.year,
+        "dailyRange.start_date.month": start.month,
+        "dailyRange.start_date.day": start.day,
+        "dailyRange.end_date.year": end.year,
+        "dailyRange.end_date.month": end.month,
+        "dailyRange.end_date.day": end.day,
+    }
+
+
+def _to_int(value: object) -> int:
+    try:
+        return int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_daily_metrics(data: dict) -> list[GBPDailyMetrics]:
+    by_day: dict[date, dict[str, int]] = {}
+    reported: set[date] = set()
+    for group in data.get("multiDailyMetricTimeSeries") or []:
+        for series in group.get("dailyMetricTimeSeries") or []:
+            key = GBP_DAILY_METRICS.get(series.get("dailyMetric", ""))
+            if key is None:
+                continue
+            for point in (series.get("timeSeries") or {}).get("datedValues") or []:
+                d = point.get("date") or {}
+                try:
+                    day = date(int(d["year"]), int(d["month"]), int(d["day"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                values = by_day.setdefault(day, dict.fromkeys(GBP_METRIC_KEYS, 0))
+                if "value" in point:
+                    reported.add(day)
+                value = _to_int(point.get("value"))
+                values[key] += value
+                if key in ("maps_views", "search_views"):
+                    values["profile_views"] += value
+    return [GBPDailyMetrics(day=day, metrics=by_day[day], reported=day in reported) for day in sorted(by_day)]
+
+
+def _parse_search_keywords(data: dict) -> list[GBPSearchKeyword]:
+    out: list[GBPSearchKeyword] = []
+    for row in data.get("searchKeywordsCounts") or []:
+        keyword = (row.get("searchKeyword") or "").strip()
+        insights = row.get("insightsValue") or {}
+        if not keyword:
+            continue
+        if "value" in insights:
+            out.append(GBPSearchKeyword(keyword=keyword, value=_to_int(insights["value"])))
+        elif "threshold" in insights:
+            out.append(GBPSearchKeyword(keyword=keyword, threshold=_to_int(insights["threshold"])))
+    # Exact counts first (largest first), then thresholds (largest bound first).
+    out.sort(key=lambda k: (k.value is None, -(k.value if k.value is not None else (k.threshold or 0))))
+    return out

@@ -38,7 +38,12 @@ from .models import AccountInsightsSnapshot, PostInsightsSnapshot
 # post-fallback can't substitute for an account-level number. Account-level
 # reach (and Meta's impressions, depending on the variant) is the right
 # source; without it the metric stays empty rather than misleadingly inflated.
-_POST_FALLBACK_DENYLIST: frozenset[str] = frozenset({"reach"})
+#
+# The Google Business Profile metrics describe the location, never a post, so
+# there is nothing per-post to sum and the scan is skipped outright.
+_POST_FALLBACK_DENYLIST: frozenset[str] = frozenset(
+    {"reach", "profile_views", "search_views", "maps_views", "website_clicks", "calls", "directions", "bookings"}
+)
 
 
 class Unavailable(NamedTuple):
@@ -457,9 +462,21 @@ def calculated_metrics_note(
         calculated.append("follower growth")
     calculated.append("% changes vs. the previous period")
     listed = get_text_list(calculated, "and")
-    return (
+    note = (
         f"Underlying data comes from {platform}. The {listed} are calculated by BrightBean, not reported by {platform}."
     )
+    if account.platform == "google_business":
+        note += " Google reports these metrics a few days late, so the most recent days fill in later."
+    return note
+
+
+def top_search_terms(account: SocialAccount, limit: int = 10) -> dict[str, Any] | None:
+    """Latest month of Google Business search terms, or ``None`` elsewhere."""
+    if account.platform != "google_business":
+        return None
+    from .gbp_insights import top_search_terms as gbp_top_search_terms
+
+    return gbp_top_search_terms(account, limit)
 
 
 def hero_chart_metrics(account: SocialAccount) -> list[str]:

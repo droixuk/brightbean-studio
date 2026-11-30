@@ -28,6 +28,14 @@ METRICS: dict[str, dict[str, str]] = {
     "watch_time": {"label": "Watch time", "kind": "minutes"},
     "avg_view_pct": {"label": "Avg view %", "kind": "percent"},
     "engagement": {"label": "Engagement rate", "kind": "percent"},
+    # Google Business Profile Performance API (account level only).
+    "profile_views": {"label": "Profile views", "kind": "count"},
+    "search_views": {"label": "Views on Search", "kind": "count"},
+    "maps_views": {"label": "Views on Maps", "kind": "count"},
+    "website_clicks": {"label": "Website clicks", "kind": "count"},
+    "calls": {"label": "Calls", "kind": "count"},
+    "directions": {"label": "Direction requests", "kind": "count"},
+    "bookings": {"label": "Bookings", "kind": "count"},
 }
 
 # Metrics that exist for the account/channel but never per individual post
@@ -64,8 +72,18 @@ PLATFORM_METRICS: dict[str, list[str]] = {
     "threads": ["views", "likes", "replies", "reposts", "follows"],
     # Pinterest pin analytics: impressions, saves, pin clicks, outbound clicks, engagement.
     "pinterest": ["impressions", "saves", "clicks", "outbound", "engagement"],
-    # Google Business Profile performance: search/map impressions, clicks, calls, directions.
-    "google_business": ["impressions", "clicks"],
+    # Google Business Profile Performance API: daily profile views (maps +
+    # search impressions) and customer actions. Account-level only; local posts
+    # keep their own per-post columns via ``PLATFORM_POST_METRICS``.
+    "google_business": [
+        "profile_views",
+        "website_clicks",
+        "calls",
+        "directions",
+        "bookings",
+        "search_views",
+        "maps_views",
+    ],
     # Mastodon: only favourites/reblogs/replies from the public status record.
     "mastodon": ["likes", "reposts", "replies"],
 }
@@ -82,8 +100,21 @@ PLATFORM_PRIMARY: dict[str, str] = {
     "bluesky": "likes",
     "threads": "views",
     "pinterest": "impressions",
-    "google_business": "impressions",
+    "google_business": "profile_views",
     "mastodon": "likes",
+}
+
+# Per-post metrics for platforms whose account catalog doesn't describe their
+# posts. Google Business account insights (profile views, calls, ...) belong to
+# the location, while a local post only reports its own counts.
+PLATFORM_POST_METRICS: dict[str, list[str]] = {
+    "google_business": ["impressions", "clicks"],
+}
+
+# The hero KPI row, for platforms where it is a subset of the catalog. The
+# Google Business maps/search split stays available as hero-chart chips.
+PLATFORM_HERO_METRICS: dict[str, list[str]] = {
+    "google_business": ["profile_views", "website_clicks", "calls", "directions", "bookings"],
 }
 
 # Brand-orange override for charts; per-platform colors used as a tweak.
@@ -126,6 +157,8 @@ def post_metrics_for(platform: str) -> list[str]:
     Account-only metrics (follows, subscribers) are filtered out — you can't
     attribute them to a single post.
     """
+    if platform in PLATFORM_POST_METRICS:
+        return list(PLATFORM_POST_METRICS[platform])
     return [m for m in PLATFORM_METRICS.get(platform, []) if m not in ACCOUNT_ONLY]
 
 
@@ -135,6 +168,8 @@ def hero_card_metrics(platform: str) -> list[str]:
     Engagement components and the rate itself live in the EngagementCard, and
     account-only growth metrics live in the header — so neither shows up here.
     """
+    if platform in PLATFORM_HERO_METRICS:
+        return list(PLATFORM_HERO_METRICS[platform])
     if platform == "youtube":
         return [m for m in PLATFORM_METRICS[platform] if m not in ACCOUNT_ONLY]
     return [
