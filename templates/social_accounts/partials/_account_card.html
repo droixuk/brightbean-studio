@@ -46,6 +46,13 @@ Usage: {% include "social_accounts/partials/_account_card.html" with account=acc
             </form>
             {% endif %}
 
+            {% if account.platform == "google_business" and not account.needs_reconnect %}
+            <a href="{% url 'social_accounts:gbp_photos' workspace_id=workspace_id account_id=account.id %}"
+               class="inline-flex items-center px-3 py-1.5 text-xs font-semibold text-stone-600 bg-stone-100 rounded-full hover:bg-stone-200 transition-colors">
+                Photos
+            </a>
+            {% endif %}
+
             <!-- Disconnect -->
             <button @click="confirmDisconnect = true" class="inline-flex items-center p-1.5 text-stone-400 hover:text-red-500 rounded-lg hover:bg-red-50 transition-colors cursor-pointer" title="Disconnect">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>

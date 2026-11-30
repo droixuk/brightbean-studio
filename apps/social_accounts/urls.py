@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import gbp_photo_views, views
 
 app_name = "social_accounts"
 
@@ -58,5 +58,10 @@ urlpatterns = [
         "<uuid:workspace_id>/<uuid:account_id>/disconnect/",
         views.disconnect,
         name="disconnect",
+    ),
+    path(
+        "<uuid:workspace_id>/<uuid:account_id>/gbp-photos/",
+        gbp_photo_views.gbp_photos,
+        name="gbp_photos",
     ),
 ]

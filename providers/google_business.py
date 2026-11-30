@@ -272,28 +272,9 @@ class GoogleBusinessProvider(SocialProvider):
                 retryable=False,
             )
 
+        # Built first: a post that can never be valid fails before any lookup.
+        body = build_local_post_body(content.text or "", content.extra, content.media_urls)
         parent = self._post_parent(access_token)
-
-        # Determine topic type
-        topic_type = content.extra.get("topic_type", "STANDARD")
-
-        body: dict = {
-            "languageCode": content.extra.get("language_code", "en"),
-            "summary": content.text or "",
-            "topicType": topic_type,
-        }
-
-        # Attach media
-        if content.media_urls:
-            body["media"] = [{"mediaFormat": "PHOTO", "sourceUrl": url} for url in content.media_urls]
-
-        # EVENT type extras
-        if topic_type == "EVENT" and content.extra.get("event"):
-            body["event"] = content.extra["event"]
-
-        # OFFER type extras
-        if topic_type == "OFFER" and content.extra.get("offer"):
-            body["offer"] = content.extra["offer"]
 
         resp = self._request(
             "POST",
@@ -335,3 +316,262 @@ class GoogleBusinessProvider(SocialProvider):
                 "raw": data,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Listing photos (v4 location media)
+    #
+    # Photos of the business listing itself, not of a post. Uploaded through
+    # ``media:startUpload`` + the bytes + ``media.create`` with a ``dataRef``,
+    # so Google never has to fetch the file from us: BrightBean's media is not
+    # guaranteed to sit at a public URL (local storage behind login, or a
+    # private S3 bucket). ``source_url`` is still accepted for callers that do
+    # have a public URL.
+    # ------------------------------------------------------------------
+
+    def _media_parent(self, access_token: str) -> str:
+        """The v4 ``accounts/{a}/locations/{l}`` that owns the listing photos.
+
+        The one place listing media resolves its account, so it can switch to a
+        stored account id later without touching the callers.
+        """
+        return self._post_parent(access_token)
+
+    def list_location_media(self, access_token: str) -> list[dict]:
+        """Return the listing's media items (``name``, ``thumbnailUrl``, category …)."""
+        parent = self._media_parent(access_token)
+        items: list[dict] = []
+        params: dict = {"pageSize": 100}
+        for _ in range(MEDIA_LIST_MAX_PAGES):
+            data = self._request(
+                "GET",
+                f"{POSTS_API}/{parent}/media",
+                access_token=access_token,
+                params=params,
+            ).json()
+            items.extend(data.get("mediaItems", []))
+            token = data.get("nextPageToken")
+            if not token:
+                break
+            params = {"pageSize": 100, "pageToken": token}
+        return items
+
+    def upload_location_photo(
+        self,
+        access_token: str,
+        category: str,
+        *,
+        data: bytes | None = None,
+        content_type: str | None = None,
+        source_url: str | None = None,
+    ) -> dict:
+        """Add a photo to the listing under ``category`` and return the media item.
+
+        Pass the image ``data`` (uploaded to Google directly) or a public
+        ``source_url`` that Google fetches itself.
+        """
+        category = normalize_photo_category(category)
+        if (data is None) == (source_url is None):
+            raise ValueError("Pass exactly one of data or source_url")
+        parent = self._media_parent(access_token)
+        body: dict = {
+            "mediaFormat": "PHOTO",
+            "locationAssociation": {"category": category},
+        }
+        if source_url is not None:
+            body["sourceUrl"] = source_url
+        else:
+            started = self._request(
+                "POST",
+                f"{POSTS_API}/{parent}/media:startUpload",
+                access_token=access_token,
+                json={},
+            ).json()
+            resource_name = started.get("resourceName")
+            if not resource_name:
+                raise PublishError(
+                    "Google did not return an upload reference for the photo",
+                    platform=self.platform_name,
+                    raw_response=started,
+                )
+            self._request(
+                "POST",
+                f"{MEDIA_UPLOAD_API}/{resource_name}",
+                access_token=access_token,
+                params={"upload_type": "media"},
+                headers={"Content-Type": content_type} if content_type else None,
+                data=data,
+            )
+            body["dataRef"] = {"resourceName": resource_name}
+        return self._request(
+            "POST",
+            f"{POSTS_API}/{parent}/media",
+            access_token=access_token,
+            json=body,
+        ).json()
+
+    def delete_location_media(self, access_token: str, media_name: str) -> None:
+        """Delete one listing media item, by its id or its full resource name."""
+        parent = self._media_parent(access_token)
+        prefix = f"{parent}/media/"
+        media_id = media_name[len(prefix) :] if media_name.startswith(prefix) else media_name
+        # Only ever a bare id under this listing: a name from another location,
+        # or one with a path in it, must not reach Google as a different target.
+        if not media_id or "/" in media_id:
+            raise ValueError(f"Not a media item of this listing: {media_name}")
+        self._request(
+            "DELETE",
+            f"{POSTS_API}/{prefix}{media_id}",
+            access_token=access_token,
+        )
+
+
+# ----------------------------------------------------------------------
+# Local post payloads (``publish_post``)
+#
+# The composer stores a GBP post's settings in ``PlatformPost.platform_extra``
+# under the flat keys in ``EXTRA_KEYS``, and the engine merges them into
+# ``PublishContent.extra``. The legacy ``event`` / ``offer`` dicts (Google's
+# own shape) are still honoured when the flat keys are absent.
+# ----------------------------------------------------------------------
+
+#: Post types offered. ALERT exists in the API but only for COVID-19 updates.
+TOPIC_TYPES = ("STANDARD", "EVENT", "OFFER")
+#: Button types. GET_OFFER is deprecated, and an OFFER post takes no button.
+CTA_TYPES = ("BOOK", "ORDER", "SHOP", "LEARN_MORE", "SIGN_UP", "CALL")
+#: Every ``platform_extra`` key the composer writes for a GBP post.
+EXTRA_KEYS = (
+    "topic_type",
+    "cta_type",
+    "cta_url",
+    "event_title",
+    "event_start_date",
+    "event_start_time",
+    "event_end_date",
+    "event_end_time",
+    "offer_coupon_code",
+    "offer_redeem_url",
+    "offer_terms",
+)
+#: Times used when a post gives only dates: the whole first and last day.
+DEFAULT_START_TIME = "00:00"
+DEFAULT_END_TIME = "23:59"
+
+MEDIA_UPLOAD_API = "https://mybusiness.googleapis.com/upload/v1/media"
+MEDIA_LIST_MAX_PAGES = 10
+#: Listing photo categories offered in the UI. Google has more (FOOD_AND_DRINK,
+#: MENU, ROOMS …); ``normalize_photo_category`` accepts all of them.
+PHOTO_CATEGORIES = ("COVER", "PROFILE", "EXTERIOR", "INTERIOR", "PRODUCT", "ADDITIONAL")
+_ALL_PHOTO_CATEGORIES = frozenset(
+    {*PHOTO_CATEGORIES, "AT_WORK", "FOOD_AND_DRINK", "MENU", "COMMON_AREA", "ROOMS", "TEAMS"}
+)
+
+
+def normalize_photo_category(category: str) -> str:
+    """Upper-case ``category``, map the deprecated LOGO to PROFILE, reject unknowns."""
+    value = (category or "").strip().upper()
+    if value == "LOGO":
+        value = "PROFILE"
+    if value not in _ALL_PHOTO_CATEGORIES:
+        raise ValueError(f"Unknown listing photo category: {category}")
+    return value
+
+
+def _google_date(iso_date: str) -> dict:
+    year, month, day = (int(part) for part in iso_date.split("-"))
+    return {"year": year, "month": month, "day": day}
+
+
+def _google_time(hh_mm: str) -> dict:
+    hours, minutes = (int(part) for part in hh_mm.split(":")[:2])
+    return {"hours": hours, "minutes": minutes}
+
+
+def _event_from_extra(extra: dict) -> dict | None:
+    """Google's ``event`` object from the flat keys (or the legacy dict)."""
+    title = (extra.get("event_title") or "").strip()
+    start_date = extra.get("event_start_date")
+    end_date = extra.get("event_end_date")
+    if not (title or start_date or end_date):
+        legacy = extra.get("event")
+        return legacy if isinstance(legacy, dict) and legacy else None
+    if not (title and start_date and end_date):
+        return None
+    try:
+        schedule = {
+            "startDate": _google_date(start_date),
+            "startTime": _google_time(extra.get("event_start_time") or DEFAULT_START_TIME),
+            "endDate": _google_date(end_date),
+            "endTime": _google_time(extra.get("event_end_time") or DEFAULT_END_TIME),
+        }
+    except (TypeError, ValueError):
+        return None
+    return {"title": title, "schedule": schedule}
+
+
+def _offer_from_extra(extra: dict) -> dict | None:
+    """Google's ``offer`` object from the flat keys (or the legacy dict)."""
+    fields = {
+        "couponCode": (extra.get("offer_coupon_code") or "").strip(),
+        "redeemOnlineUrl": (extra.get("offer_redeem_url") or "").strip(),
+        "termsConditions": (extra.get("offer_terms") or "").strip(),
+    }
+    offer = {k: v for k, v in fields.items() if v}
+    if offer:
+        return offer
+    legacy = extra.get("offer")
+    return legacy if isinstance(legacy, dict) and legacy else None
+
+
+def _call_to_action_from_extra(extra: dict, topic_type: str) -> dict | None:
+    """Google's ``callToAction``, or None. OFFER posts never carry one."""
+    if topic_type == "OFFER":
+        return None
+    action_type = (extra.get("cta_type") or "").strip().upper()
+    if action_type not in CTA_TYPES:  # also drops the deprecated GET_OFFER
+        return None
+    if action_type == "CALL":
+        return {"actionType": "CALL"}
+    url = (extra.get("cta_url") or "").strip()
+    if not url:
+        return None
+    return {"actionType": action_type, "url": url}
+
+
+def build_local_post_body(summary: str, extra: dict, media_urls: list[str] | None = None) -> dict:
+    """The ``localPosts.create`` body for a STANDARD, EVENT or OFFER post.
+
+    Raises a permanent ``PublishError`` when an EVENT or OFFER lacks the title
+    and schedule Google requires, rather than letting Google reject it.
+    """
+    topic_type = (extra.get("topic_type") or "STANDARD").strip().upper()
+    if topic_type not in TOPIC_TYPES:
+        topic_type = "STANDARD"
+
+    body: dict = {
+        "languageCode": extra.get("language_code") or "en",
+        "summary": summary,
+        "topicType": topic_type,
+    }
+    if media_urls:
+        body["media"] = [{"mediaFormat": "PHOTO", "sourceUrl": url} for url in media_urls]
+
+    call_to_action = _call_to_action_from_extra(extra, topic_type)
+    if call_to_action:
+        body["callToAction"] = call_to_action
+
+    if topic_type in ("EVENT", "OFFER"):
+        event = _event_from_extra(extra)
+        if not event:
+            raise PublishError(
+                f"A Google Business {topic_type.lower()} post needs a title and start and end dates",
+                platform="Google Business",
+                retryable=False,
+            )
+        body["event"] = event
+
+    if topic_type == "OFFER":
+        offer = _offer_from_extra(extra)
+        if offer:
+            body["offer"] = offer
+
+    return body
