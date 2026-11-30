@@ -446,6 +446,21 @@ def _apply_pp_publish_filters(qs, request):
     return qs
 
 
+def _drafts_queryset(workspace, request):
+    """Draft platform posts, newest edit first, with the channel and tag filters applied.
+
+    One row per channel, so each opens the composer scoped to that channel.
+    Shared by the Drafts tab and the calendar's Drafts panel.
+    """
+    qs = (
+        PlatformPost.objects.filter(post__workspace_id=workspace.id, status="draft")
+        .select_related("post__author", "social_account")
+        .prefetch_related("post__media_attachments__media_asset")
+        .order_by("-post__updated_at")
+    )
+    return _apply_pp_publish_filters(qs, request)
+
+
 _TAB_TEMPLATES = {
     "queue": "calendar/partials/publish_queue.html",
     "drafts": "calendar/partials/publish_drafts.html",
@@ -512,14 +527,7 @@ def _get_tab_context(request, workspace, tab: str) -> dict:
         return {**base_ctx, "platform_posts": platform_posts[:200]}
 
     if tab == "drafts":
-        platform_posts = (
-            PlatformPost.objects.filter(post__workspace_id=workspace.id, status="draft")
-            .select_related("post__author", "social_account")
-            .prefetch_related("post__media_attachments__media_asset")
-            .order_by("-post__updated_at")
-        )
-        platform_posts = _apply_pp_publish_filters(platform_posts, request)
-        return {**base_ctx, "platform_posts": platform_posts[:200]}
+        return {**base_ctx, "platform_posts": _drafts_queryset(workspace, request)[:200]}
 
     if tab == "sent":
         platform_posts = (
@@ -737,6 +745,11 @@ def calendar_view(request, workspace_id):
         context.update(_get_tab_context(request, workspace, active_tab))
         context["initial_tab_template"] = _TAB_TEMPLATES.get(active_tab, _TAB_TEMPLATES["queue"])
         context["is_htmx"] = False
+
+    # Calendar mode shows the newest drafts above the grid. Lazy: only a render
+    # of the calendar shell evaluates it, not the grid-only HTMX swaps.
+    if mode == "calendar":
+        context["calendar_drafts"] = _drafts_queryset(workspace, request)[:12]
 
     # HTMX partial: switching between list and calendar mode
     # Only intercept when the toggle buttons explicitly request a mode switch

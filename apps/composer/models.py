@@ -656,6 +656,19 @@ class PlatformPost(models.Model):
         return self.post.caption
 
     @property
+    def sent_at(self):
+        """When this went out: the publish time, else the time it was due."""
+        return self.published_at or self.scheduled_at or self.post.scheduled_at
+
+    @property
+    def effective_caption_snippet(self):
+        """First 100 characters of the caption this platform will publish."""
+        caption = self.effective_caption or ""
+        if len(caption) <= 100:
+            return caption
+        return caption[:100] + "…"
+
+    @property
     def effective_first_comment(self):
         """Return platform-specific first comment or fall back to base."""
         if self.platform_specific_first_comment is not None:

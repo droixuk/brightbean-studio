@@ -3,6 +3,7 @@
 Sent tab partial for the Publish page.
 Shows all published/partially_published platform posts. Loaded via HTMX into #tab-content.
 {% endcomment %}
+{% load tz %}
 
 <div x-data{% if is_htmx %} class="tab-slide-in"{% endif %}>
     {% if platform_posts %}
@@ -74,22 +75,24 @@ Shows all published/partially_published platform posts. Loaded via HTMX into #ta
                     {% endif %}
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
-                    {% if pp.post.scheduled_at %}
-                    {{ pp.post.scheduled_at|date:"M d, Y" }}<br>
-                    <span class="text-stone-400">{{ pp.post.scheduled_at|date:"H:i" }}</span>
+                    {% with sent_at=pp.sent_at %}
+                    {% if sent_at %}
+                    {% timezone display_timezone %}
+                    {{ sent_at|date:"M d, Y" }}<br>
+                    <span class="text-stone-400">{{ sent_at|date:"H:i" }}</span>
+                    {% endtimezone %}
                     {% else %}
                     <span class="text-stone-300">-</span>
                     {% endif %}
+                    {% endwith %}
                 </td>
                 <td class="px-4 py-3 text-sm text-stone-600 max-w-xs truncate">
-                    {{ pp.post.title|default:pp.post.caption_snippet|default:"(no caption)" }}
+                    {{ pp.effective_title|default:pp.effective_caption_snippet|default:"(no caption)" }}
                 </td>
                 <td class="px-4 py-3">
-                    <div class="flex items-center gap-1.5">
-                        <span class="w-5 h-5 rounded-[5px] flex items-center justify-center">
-                            {% include "partials/_platform_icon.html" with platform=pp.social_account.platform size="sm" %}
-                        </span>
-                        <span class="text-xs text-stone-500">{{ pp.social_account.account_name|default:pp.social_account.account_handle }}</span>
+                    <div class="flex items-center gap-2">
+                        {% include "partials/_account_avatar.html" with account=pp.social_account %}
+                        <span class="text-xs text-stone-500">{% if pp.social_account.platform == "youtube" %}<span class="text-[11px] font-semibold">YouTube</span> {% endif %}{{ pp.social_account.account_name|default:pp.social_account.account_handle }}</span>
                     </div>
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500">

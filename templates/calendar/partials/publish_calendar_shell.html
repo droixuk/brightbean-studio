@@ -94,6 +94,8 @@ Toolbar: nav arrows + period + Today + view dropdown | right: filter dropdowns.
         {% include "calendar/partials/event_form.html" %}
     </div>
 
+    {% include "calendar/partials/_calendar_drafts.html" %}
+
     <!-- Calendar content area (swapped by HTMX) -->
     <div id="calendar-content" class="flex-1 overflow-y-auto min-h-0">
         {% if view_type == 'month' %}
