@@ -1,0 +1,21 @@
+{% comment %}
+A channel's profile picture with its platform badge, as in the sidebar.
+Context: account (a SocialAccount).
+Falls back to the first letter when there is no picture or it fails to load
+(signed CDN picture URLs expire). YouTube gets no badge (branding policy
+III.F.2.a, see development_specs/youtube-audit-remediation.md); callers show
+the word "YouTube" instead.
+{% endcomment %}
+{% with initial=account.account_name|default:account.account_handle|make_list|first|upper %}
+<span class="relative flex-shrink-0 inline-flex" title="{{ account.account_name|default:account.account_handle }}">
+    {% if account.avatar_url %}
+    <img src="{{ account.avatar_url }}" alt="" class="w-7 h-7 rounded-full object-cover" x-data @error="$el.style.display='none';$el.nextElementSibling.style.display='flex'">
+    <span class="w-7 h-7 rounded-full bg-stone-200 items-center justify-center text-[11px] font-semibold text-stone-500" style="display:none">{{ initial }}</span>
+    {% else %}
+    <span class="w-7 h-7 rounded-full bg-stone-200 flex items-center justify-center text-[11px] font-semibold text-stone-500">{{ initial }}</span>
+    {% endif %}
+    {% if account.platform != "youtube" %}<span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-white rounded-full flex items-center justify-center">
+        {% include "partials/_platform_icon.html" with platform=account.platform size="sm" %}
+    </span>{% endif %}
+</span>
+{% endwith %}

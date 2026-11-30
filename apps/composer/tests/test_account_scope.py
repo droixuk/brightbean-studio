@@ -184,6 +184,40 @@ class ScopedSaveTests(AccountScopeTestsBase):
         self.assertIn('name="account_scope"', body)
         self.assertIn(f'value="{self.tiktok.id}"', body)
 
+    def test_scoped_composer_hands_the_page_the_channels_own_caption(self):
+        # The page makes a scoped channel's own caption the main editor; it
+        # needs the scope and that channel's saved caption to do so.
+        self.tt_pp.platform_specific_caption = "TikTok only caption"
+        self.tt_pp.save(update_fields=["platform_specific_caption"])
+        edit_url = reverse(
+            "composer:compose_edit",
+            kwargs={"workspace_id": self.workspace.id, "post_id": self.post.id},
+        )
+
+        body = self.client.get(edit_url + f"?account={self.tiktok.id}").content.decode("utf-8")
+
+        from django.utils.html import escapejs
+
+        self.assertIn(f"accountScope: '{escapejs(str(self.tiktok.id))}'", body)
+        self.assertIn("TikTok only caption", body)
+
+    def test_editing_a_scoped_channels_caption_leaves_the_shared_caption(self):
+        # What the page submits when the main editor holds the channel's caption:
+        # the untouched shared caption plus that channel's override.
+        self.tt_pp.platform_specific_caption = "TikTok only caption"
+        self.tt_pp.save(update_fields=["platform_specific_caption"])
+
+        response = self.client.post(
+            self.save_url,
+            data=self._payload(**{f"override_caption_{self.tiktok.id}": "Edited TikTok caption"}),
+        )
+
+        self.assertLess(response.status_code, 400)
+        self.post.refresh_from_db()
+        self.tt_pp.refresh_from_db()
+        self.assertEqual(self.post.caption, "hello")
+        self.assertEqual(self.tt_pp.platform_specific_caption, "Edited TikTok caption")
+
     def test_garbage_selected_accounts_entries_ignored(self):
         response = self.client.post(
             self.save_url,

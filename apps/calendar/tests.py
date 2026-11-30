@@ -1347,3 +1347,126 @@ class QueueEntryEndpointTests(TestCase):
         self.assertContains(resp, "Remove from queue")
         body = resp.content.decode()
         self.assertLess(body.index("EARLIER caption"), body.index("LATER caption"))
+
+
+class PublishPageChannelDisplayTests(TestCase):
+    """Drafts panel, per-channel captions, channel avatars and post times on the Publish page."""
+
+    def setUp(self):
+        self.user = User.objects.create_user(email="ui@example.com", password="pw", tos_accepted_at=timezone.now())
+        self.org = Organization.objects.create(name="Org")
+        self.ws = Workspace.objects.create(organization=self.org, name="WS", timezone="Europe/Berlin")
+        OrgMembership.objects.create(user=self.user, organization=self.org, org_role=OrgMembership.OrgRole.OWNER)
+        WorkspaceMembership.objects.create(
+            user=self.user, workspace=self.ws, workspace_role=WorkspaceMembership.WorkspaceRole.OWNER
+        )
+        self.facebook = SocialAccount.objects.create(
+            workspace=self.ws,
+            platform="facebook",
+            account_platform_id="fb-ui",
+            account_name="DROIX FB",
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        )
+        self.instagram = SocialAccount.objects.create(
+            workspace=self.ws,
+            platform="instagram",
+            account_platform_id="ig-ui",
+            account_name="DROIX IG",
+            avatar_url="https://cdn.example/ig-avatar.jpg",
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        )
+        self.draft = Post.objects.create(workspace=self.ws, author=self.user, caption="Shared caption for all")
+        PlatformPost.objects.create(post=self.draft, social_account=self.facebook, status="draft")
+        PlatformPost.objects.create(
+            post=self.draft,
+            social_account=self.instagram,
+            status="draft",
+            platform_specific_caption="Instagram only caption",
+        )
+        self.client.force_login(self.user)
+
+    def _get(self, name, query=""):
+        return self.client.get(reverse(name, kwargs={"workspace_id": self.ws.id}) + query)
+
+    def test_drafts_tab_shows_each_channels_own_caption(self):
+        resp = self._get("calendar:publish_tab_drafts")
+
+        self.assertContains(resp, "Instagram only caption")
+        # Facebook has no override, so its row shows the shared caption.
+        self.assertContains(resp, "Shared caption for all", count=1)
+
+    def test_drafts_tab_shows_the_channel_avatar_with_a_letter_fallback(self):
+        resp = self._get("calendar:publish_tab_drafts")
+
+        self.assertContains(resp, 'src="https://cdn.example/ig-avatar.jpg"')
+        self.assertContains(resp, ">D</span>")  # Facebook has no picture: first letter
+
+    def test_calendar_mode_shows_a_drafts_panel_that_opens_each_draft(self):
+        resp = self._get("calendar:calendar", "?mode=calendar")
+
+        self.assertContains(resp, "View all")
+        self.assertContains(resp, "?mode=list&tab=drafts")
+        self.assertContains(resp, "Instagram only caption")
+        self.assertContains(resp, f"?account={self.instagram.id}")
+        self.assertContains(resp, f"?account={self.facebook.id}")
+
+    def test_calendar_without_drafts_has_no_drafts_panel(self):
+        PlatformPost.objects.update(status="scheduled")
+
+        resp = self._get("calendar:calendar", "?mode=calendar")
+
+        self.assertNotContains(resp, "View all")
+
+    def test_month_chip_shows_the_time_in_the_display_timezone(self):
+        when = datetime(2027, 9, 1, 12, 0, tzinfo=zoneinfo.ZoneInfo("UTC"))
+        post = Post.objects.create(workspace=self.ws, author=self.user, caption="Due post", scheduled_at=when)
+        PlatformPost.objects.create(post=post, social_account=self.facebook, status="scheduled", scheduled_at=when)
+
+        resp = self._get("calendar:calendar", "?mode=calendar&view=month&date=2027-09-01")
+
+        # 12:00 UTC is 14:00 in the workspace's Europe/Berlin.
+        self.assertContains(resp, ">14:00</span>")
+        self.assertContains(resp, "Wed 1 Sep, 14:00")
+
+    def test_sent_tab_shows_the_publish_time_in_the_display_timezone(self):
+        published = datetime(2027, 1, 5, 8, 30, tzinfo=zoneinfo.ZoneInfo("UTC"))
+        post = Post.objects.create(workspace=self.ws, author=self.user, caption="Gone out")
+        PlatformPost.objects.create(post=post, social_account=self.facebook, status="published", published_at=published)
+
+        resp = self._get("calendar:publish_tab_sent")
+
+        self.assertContains(resp, "09:30")  # Europe/Berlin is UTC+1 in January
+        self.assertNotContains(resp, "08:30")
+
+
+class PlatformPostDisplayHelperTests(TestCase):
+    def setUp(self):
+        self.org = Organization.objects.create(name="Org")
+        self.ws = Workspace.objects.create(organization=self.org, name="WS")
+        self.account = SocialAccount.objects.create(
+            workspace=self.ws,
+            platform="instagram",
+            account_platform_id="ig-helpers",
+            account_name="IG",
+            connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        )
+
+    def test_effective_caption_snippet_prefers_the_override_and_truncates(self):
+        post = Post.objects.create(workspace=self.ws, caption="general")
+        pp = PlatformPost.objects.create(post=post, social_account=self.account, platform_specific_caption="x" * 150)
+
+        self.assertEqual(pp.effective_caption_snippet, "x" * 100 + "…")
+        pp.platform_specific_caption = None
+        self.assertEqual(pp.effective_caption_snippet, "general")
+
+    def test_sent_at_falls_back_from_published_to_scheduled_times(self):
+        t1 = timezone.now()
+        t2 = t1 - timedelta(hours=1)
+        post = Post.objects.create(workspace=self.ws, caption="c", scheduled_at=t2)
+        pp = PlatformPost.objects.create(post=post, social_account=self.account)
+
+        self.assertEqual(pp.sent_at, t2)
+        pp.scheduled_at = t1
+        self.assertEqual(pp.sent_at, t1)
+        pp.published_at = t2
+        self.assertEqual(pp.sent_at, t2)
