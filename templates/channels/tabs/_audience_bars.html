@@ -1,0 +1,20 @@
+{# One horizontal bar list for the Audience tab. Expects ``title`` and ``rows`` (label, display, width, flag?); optional ``note``. #}
+<div class="rounded-xl border border-stone-200 bg-white p-4">
+    <div class="flex items-baseline justify-between gap-2 mb-3">
+        <h3 class="text-sm font-semibold text-stone-900">{{ title }}</h3>
+        {% if note %}<span class="text-[11px] text-stone-400">{{ note }}</span>{% endif %}
+    </div>
+    <ul class="space-y-2">
+        {% for r in rows %}
+        <li>
+            <div class="flex items-center justify-between gap-2 text-xs">
+                <span class="truncate text-stone-700">{% if r.flag %}<span aria-hidden="true">{{ r.flag }}</span> {% endif %}{{ r.label }}</span>
+                <span class="a-mono shrink-0 font-semibold text-stone-900">{{ r.display }}</span>
+            </div>
+            <div class="mt-1 h-1.5 rounded-full bg-stone-100 overflow-hidden">
+                <div class="h-full rounded-full bg-orange-500" style="width: {{ r.width|stringformat:".1f" }}%"></div>
+            </div>
+        </li>
+        {% endfor %}
+    </ul>
+</div>
