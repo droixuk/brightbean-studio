@@ -40,7 +40,7 @@ Shows all scheduled platform posts grouped by date. Loaded via HTMX into #tab-co
                         <div class="flex items-center gap-2 mb-2">
                             {% include "partials/_account_avatar.html" with account=pp.social_account %}
                             <span class="text-sm font-semibold text-stone-800">
-                                {% if pp.social_account.platform == "youtube" %}<span class="text-[11px] font-semibold text-stone-500">YouTube</span> {% endif %}{{ pp.social_account.account_name|default:pp.social_account.account_handle }}
+                                {{ pp.social_account.account_name|default:pp.social_account.account_handle }}
                             </span>
                         </div>
 

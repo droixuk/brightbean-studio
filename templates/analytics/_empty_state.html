@@ -1,12 +1,12 @@
 {% load analytics_extras %}
 <div style="flex: 1; display: flex; align-items: center; justify-content: center; padding: 40px;">
     <div style="text-align: center; max-width: 420px;">
-        {% if active_account.platform != "youtube" %}<div style="position: relative; width: 72px; height: 72px; margin: 0 auto 20px;">
+        <div style="position: relative; width: 72px; height: 72px; margin: 0 auto 20px;">
             <div style="width: 72px; height: 72px; border-radius: var(--radius-2xl); background: var(--primary-soft); display: flex; align-items: center; justify-content: center;">
                 {% include "partials/_platform_icon.html" with platform=active_account.platform size="lg" %}
             </div>
             <span style="position: absolute; right: -4px; bottom: -4px; width: 28px; height: 28px; border-radius: 50%; background: var(--success-500); border: 3px solid #fff; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700;">✓</span>
-        </div>{% endif %}
+        </div>
         <h2 style="font-size: 1.5rem; font-weight: 700; color: var(--text-primary); margin-bottom: 8px; letter-spacing: -0.01em;">
             {{ active_account.account_name }} is connected
         </h2>
