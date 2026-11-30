@@ -66,10 +66,20 @@ def workspace_tz_name(account) -> str:
 
 
 def _normalise(flat: list[float]) -> list[list[float]] | None:
+    """Scale to 0..1 between the quietest and busiest hour.
+
+    Min-max rather than divide-by-peak: online-follower counts never get near
+    zero (a typical account swings between ~40% and 100% of its peak), so
+    peak scaling paints the whole week the same colour.
+    """
     peak = max(flat) if flat else 0.0
     if peak <= 0:
         return None
-    return [[round(flat[d * 24 + h] / peak, 4) for h in range(24)] for d in range(7)]
+    low = min(flat)
+    span = peak - low
+    if span <= 0:
+        return [[1.0] * 24 for _ in range(7)]
+    return [[round((flat[d * 24 + h] - low) / span, 4) for h in range(24)] for d in range(7)]
 
 
 def _convert_grid(grid: list[list[float]], source_tz: ZoneInfo, target_tz: ZoneInfo) -> list[float]:
