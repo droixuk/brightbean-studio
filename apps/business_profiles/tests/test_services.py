@@ -347,7 +347,20 @@ class TestAttributes:
             "valueMetadata": [{"value": "card", "displayName": "Card"}],
         },
         {"parent": "attributes/url_menu", "valueType": "URL", "displayName": "Menu"},
-        {"parent": "attributes/services", "valueType": "REPEATED_ENUM"},
+        {
+            "parent": "attributes/cards",
+            "valueType": "REPEATED_ENUM",
+            "displayName": "Credit cards",
+            "groupDisplayName": "Payments",
+            "repeatable": True,
+            "valueMetadata": [
+                {"value": "visa", "displayName": "VISA"},
+                {"value": "mastercard", "displayName": "MasterCard"},
+                {"value": "amex", "displayName": "American Express"},
+            ],
+        },
+        {"parent": "attributes/url_appointment", "valueType": "URL", "displayName": "Appointments", "repeatable": True},
+        {"parent": "attributes/future", "valueType": "INTEGER", "displayName": "Some new type"},
         {"parent": "attributes/old", "valueType": "BOOL", "deprecated": True},
     ]
 
@@ -362,7 +375,8 @@ class TestAttributes:
         snapshot = services.sync_location(account)
 
         groups, skipped = services.attribute_fields(snapshot)
-        assert skipped == 1
+        assert skipped == 1  # only the unknown INTEGER type
+        assert groups[0]["group"] == "Payments"  # preferred groups come first
         flat = {f["name"]: f for g in groups for f in g["fields"]}
         assert flat["attributes/has_wifi"]["value"] == "false"
         assert flat["attributes/url_menu"]["value"] == "https://m.example"
@@ -375,7 +389,6 @@ class TestAttributes:
                 "attributes/has_wifi": "true",
                 "attributes/pay": "card",
                 "attributes/url_menu": "",
-                "attributes/services": "x",
             },
         )
 
@@ -398,6 +411,94 @@ class TestAttributes:
         services.sync_location(account)
         with pytest.raises(services.ProfileUpdateError):
             services.apply_attributes(account, None, {"attributes/pay": "cash"})
+
+    def test_repeated_enum_and_repeatable_url(self, fake_google, make_account):
+        fake_google.add(make_location())
+        fake_google.attribute_metadata = self.META
+        fake_google.attributes["locations/1"] = [
+            {
+                "name": "attributes/cards",
+                "valueType": "REPEATED_ENUM",
+                "repeatedEnumValue": {"setValues": ["visa", "mastercard"], "unsetValues": ["amex"]},
+            },
+        ]
+        account = make_account()
+        snapshot = services.sync_location(account)
+        flat = {f["name"]: f for g in services.attribute_fields(snapshot)[0] for f in g["fields"]}
+        assert flat["attributes/cards"]["value"] == ["mastercard", "visa"]
+        assert flat["attributes/cards"]["summary"] == "MasterCard, VISA"
+        assert flat["attributes/cards"]["label"] == "Credit cards"  # no clash in this group
+        assert flat["attributes/url_appointment"]["value"] == []
+        assert flat["attributes/url_appointment"]["repeatable"] is True
+
+        # The form posts lists, with a marker so "nothing ticked" is still seen.
+        services.apply_attributes(
+            account,
+            None,
+            {
+                "attributes/cards": ["__present__", "visa", "amex"],
+                "attributes/url_appointment": ["__present__", "https://a.example", "", "https://b.example"],
+            },
+        )
+        patch_req = next(r for r in fake_google.requests if r.method == "PATCH")
+        assert patch_req.url.params["attributeMask"] == "attributes/cards,attributes/url_appointment"
+        assert _body(patch_req)["attributes"] == [
+            {
+                "name": "attributes/cards",
+                "valueType": "REPEATED_ENUM",
+                # amex moves from unset to set; nothing else is explicitly unset.
+                "repeatedEnumValue": {"setValues": ["amex", "visa"], "unsetValues": []},
+            },
+            {
+                "name": "attributes/url_appointment",
+                "valueType": "URL",
+                "uriValues": [{"uri": "https://a.example"}, {"uri": "https://b.example"}],
+            },
+        ]
+
+    def test_clashing_labels_are_told_apart(self, fake_google, make_account):
+        fake_google.add(make_location())
+        fake_google.attribute_metadata = [
+            *self.META,
+            {
+                "parent": "attributes/pay_credit_card",
+                "valueType": "BOOL",
+                "displayName": "Credit cards",
+                "groupDisplayName": "Payments",
+            },
+        ]
+        account = make_account()
+        snapshot = services.sync_location(account)
+        flat = {f["name"]: f for g in services.attribute_fields(snapshot)[0] for f in g["fields"]}
+        assert flat["attributes/pay_credit_card"]["label"] == "Credit cards"
+        assert flat["attributes/cards"]["label"] == "Credit cards accepted"
+
+    def test_unticking_everything_clears_the_attribute(self, fake_google, make_account):
+        fake_google.add(make_location())
+        fake_google.attribute_metadata = self.META
+        fake_google.attributes["locations/1"] = [
+            {"name": "attributes/cards", "valueType": "REPEATED_ENUM", "repeatedEnumValue": {"setValues": ["visa"]}},
+        ]
+        account = make_account()
+        services.sync_location(account)
+        services.apply_attributes(account, None, {"attributes/cards": ["__present__"]})
+        patch_req = next(r for r in fake_google.requests if r.method == "PATCH")
+        assert patch_req.url.params["attributeMask"] == "attributes/cards"
+        assert _body(patch_req)["attributes"] == []
+
+    def test_bad_choices_are_refused(self, fake_google, make_account):
+        fake_google.add(make_location())
+        fake_google.attribute_metadata = self.META
+        account = make_account()
+        services.sync_location(account)
+        with pytest.raises(services.ProfileUpdateError):
+            services.apply_attributes(account, None, {"attributes/cards": ["__present__", "bitcoin"]})
+        with pytest.raises(services.ProfileUpdateError):
+            services.apply_attributes(
+                account, None, {"attributes/url_menu": ["https://a.example", "https://b.example"]}
+            )
+        with pytest.raises(services.ProfileUpdateError):
+            services.apply_attributes(account, None, {"attributes/url_appointment": ["__present__", "not a url"]})
 
     def test_unchanged_sends_nothing(self, fake_google, make_account):
         fake_google.add(make_location())

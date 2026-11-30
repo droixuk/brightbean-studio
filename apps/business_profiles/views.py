@@ -28,7 +28,7 @@ from .models import ProfileChange
 
 logger = logging.getLogger(__name__)
 
-TABS = ("hours", "holidays", "info", "sync")
+TABS = ("hours", "holidays", "info", "attributes", "sync")
 RECENT_CHANGES = 20
 
 
@@ -83,6 +83,9 @@ def _page(request, account, *, tab="hours", notice="", error="", warnings=None, 
         "max_description": services.MAX_DESCRIPTION_LENGTH,
         "attribute_groups": attributes,
         "skipped_attributes": skipped_attributes,
+        "bool_choices": (("true", "Yes"), ("false", "No"), ("", "Not set")),
+        "attributes_set": sum(g["set_count"] for g in attributes),
+        "attributes_total": sum(g["total"] for g in attributes),
         "field_rows": services.field_status_rows(snapshot),
         "changes": ProfileChange.objects.for_workspace(account.workspace_id)
         .filter(social_account=account)
@@ -238,13 +241,22 @@ def save_info(request, workspace_id, account_id):
 @ratelimit(key="user", rate="30/m", method="POST", block=True)
 def save_attributes(request, workspace_id, account_id):
     account = _account(workspace_id, account_id)
-    submitted = {key[len("attr:") :]: value for key, value in request.POST.items() if key.startswith("attr:")}
+    # Every field is read as a list: repeatable URLs and multi-choice
+    # attributes post several values; the service keeps the last one for the
+    # single-value types.
+    submitted: dict[str, services.AttributeValue] = {
+        key[len("attr:") :]: request.POST.getlist(key) for key in request.POST if key.startswith("attr:")
+    }
     try:
         change = services.apply_attributes(account, request.user, submitted)
     except (services.ProfileUpdateError, BusinessProfileError) as exc:
-        return _respond(request, account, tab="info", error=str(exc))
-    notice = "Attributes saved on Google." if change else "Nothing changed, so nothing was sent to Google."
-    return _respond(request, account, tab="info", notice=notice)
+        return _respond(request, account, tab="attributes", error=str(exc))
+    if change:
+        count = len(change.fields)
+        notice = f"Saved {count} attribute{'s' if count != 1 else ''} on Google."
+    else:
+        notice = "Nothing changed, so nothing was sent to Google."
+    return _respond(request, account, tab="attributes", notice=notice)
 
 
 @login_required

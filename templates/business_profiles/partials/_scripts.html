@@ -139,4 +139,60 @@
             },
         };
     }
+    function bpAttributes() {
+        /* Search, Set / Not set filter, and an unsaved-changes count. A field
+           is "changed" when its posted values differ from the page's initial
+           values, so the bar disappears again if the user undoes an edit. */
+        return {
+            query: '',
+            filter: 'all',
+            saving: false,
+            changed: [],
+            initial: {},
+            noMatches: false,
+            init() {
+                this.initial = this.values();
+                this.$watch('query', () => this.$nextTick(() => this.updateMatches()));
+                this.$watch('filter', () => this.$nextTick(() => this.updateMatches()));
+            },
+            values() {
+                const out = {};
+                for (const [key, value] of new FormData(this.$root)) {
+                    if (!key.startsWith('attr:')) continue;
+                    const name = key.slice(5);
+                    if (value === '__present__') { out[name] = out[name] || []; continue; }
+                    const v = String(value).trim();
+                    if (!v) { out[name] = out[name] || []; continue; }
+                    (out[name] = out[name] || []).push(v);
+                }
+                for (const name in out) out[name] = JSON.stringify(out[name].sort());
+                return out;
+            },
+            track() {
+                const now = this.values();
+                const names = new Set([...Object.keys(now), ...Object.keys(this.initial)]);
+                this.changed = [...names].filter(n => (now[n] || '[]') !== (this.initial[n] || '[]'));
+            },
+            discard() {
+                this.$root.reset();
+                window.dispatchEvent(new CustomEvent('bp-attr-reset'));
+                this.$nextTick(() => this.track());
+            },
+            rowVisible(el) {
+                const q = this.query.trim().toLowerCase();
+                if (q && !el.dataset.search.includes(q)) return false;
+                if (this.filter === 'set') return el.dataset.set === '1';
+                if (this.filter === 'unset') return el.dataset.set === '0';
+                return true;
+            },
+            groupVisible(el) {
+                // Re-evaluated when query/filter change (both read here).
+                this.query; this.filter;
+                return [...el.querySelectorAll('[data-name]')].some(row => this.rowVisible(row));
+            },
+            updateMatches() {
+                this.noMatches = ![...this.$root.querySelectorAll('[data-name]')].some(row => this.rowVisible(row));
+            },
+        };
+    }
 </script>

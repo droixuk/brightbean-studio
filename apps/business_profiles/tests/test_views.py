@@ -179,7 +179,7 @@ class TestEdits:
         )
 
         assert response.status_code == 200
-        assert "Attributes saved" in response.content.decode()
+        assert "Saved 1 attribute on Google." in response.content.decode()
 
     def test_category_search(self, client, member, location_account):
         client.force_login(member("manager"))

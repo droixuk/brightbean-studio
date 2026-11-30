@@ -69,6 +69,10 @@
         <button type="button" @click="tab = 'hours'" class="{{ base }}" :class="tab === 'hours' ? 'border-orange-500 text-stone-900' : 'border-transparent text-stone-500 hover:text-stone-700'">Hours</button>
         <button type="button" @click="tab = 'holidays'" class="{{ base }}" :class="tab === 'holidays' ? 'border-orange-500 text-stone-900' : 'border-transparent text-stone-500 hover:text-stone-700'">Holidays</button>
         <button type="button" @click="tab = 'info'" class="{{ base }}" :class="tab === 'info' ? 'border-orange-500 text-stone-900' : 'border-transparent text-stone-500 hover:text-stone-700'">Profile info</button>
+        <button type="button" @click="tab = 'attributes'" class="{{ base }} inline-flex items-center gap-1.5" :class="tab === 'attributes' ? 'border-orange-500 text-stone-900' : 'border-transparent text-stone-500 hover:text-stone-700'">
+            Attributes
+            {% if attributes_total %}<span class="text-[11px] font-medium text-stone-400">{{ attributes_set }}/{{ attributes_total }}</span>{% endif %}
+        </button>
         <button type="button" @click="tab = 'sync'" class="{{ base }} inline-flex items-center gap-1.5" :class="tab === 'sync' ? 'border-orange-500 text-stone-900' : 'border-transparent text-stone-500 hover:text-stone-700'">
             Sync status
             {% if field_rows %}<span class="inline-flex items-center justify-center min-w-5 h-5 px-1.5 text-[11px] font-semibold text-amber-800 bg-amber-100 rounded-full">{{ field_rows|length }}</span>{% endif %}
@@ -84,6 +88,9 @@
     </div>
     <div x-show="tab === 'info'" {% if active_tab != 'info' %}x-cloak{% endif %}>
         {% include "business_profiles/partials/_info.html" %}
+    </div>
+    <div x-show="tab === 'attributes'" {% if active_tab != 'attributes' %}x-cloak{% endif %}>
+        {% include "business_profiles/partials/_attributes.html" %}
     </div>
     <div x-show="tab === 'sync'" {% if active_tab != 'sync' %}x-cloak{% endif %}>
         {% include "business_profiles/partials/_sync.html" %}

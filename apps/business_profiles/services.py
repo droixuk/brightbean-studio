@@ -12,6 +12,7 @@ Every write follows the same path (:func:`apply_location_changes`):
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
@@ -64,7 +65,7 @@ FIELD_LABELS = {
     "attributes": "Attributes",
 }
 
-SUPPORTED_ATTRIBUTE_TYPES = ("BOOL", "ENUM", "URL")
+SUPPORTED_ATTRIBUTE_TYPES = ("BOOL", "ENUM", "URL", "REPEATED_ENUM")
 _URL_RE = re.compile(r"^https?://[^\s/$.?#].[^\s]*$", re.IGNORECASE)
 
 
@@ -508,15 +509,48 @@ def resolve_google_update(account: SocialAccount, user, field_name: str, action:
 # ---------------------------------------------------------------------------
 
 
-def _attribute_value(attribute: dict | None) -> str:
-    """A stored attribute as the form's string value."""
-    if not attribute:
-        return ""
-    value_type = attribute.get("valueType")
+#: The form field marker for list-valued attributes, so "nothing ticked" still
+#: reaches the server (an unticked checkbox sends nothing at all).
+ATTRIBUTE_LIST_MARKER = "__present__"
+
+#: Groups shown first, in this order; any others follow alphabetically.
+_ATTRIBUTE_GROUP_ORDER = (
+    "From the business",
+    "Service options",
+    "Payments",
+    "Place page URLs",
+    "Place page attributes",
+    "Accessibility",
+    "Amenities",
+    "Parking",
+)
+
+AttributeValue = str | list[str]
+
+
+def _is_list_attribute(meta: dict) -> bool:
+    value_type = meta.get("valueType")
+    return value_type == "REPEATED_ENUM" or (value_type == "URL" and bool(meta.get("repeatable")))
+
+
+def _attribute_value(attribute: dict | None, meta: dict | None = None) -> AttributeValue:
+    """A stored attribute in the form's canonical shape.
+
+    BOOL and ENUM are strings ("" = not set); URL is a string, or a list of
+    strings when the attribute is repeatable; REPEATED_ENUM is the sorted list
+    of values that are set.
+    """
+    value_type = (attribute or {}).get("valueType") or (meta or {}).get("valueType")
+    as_list = _is_list_attribute(meta or attribute or {})
+    if value_type == "REPEATED_ENUM":
+        if not attribute:
+            return []
+        return sorted(str(v) for v in (attribute.get("repeatedEnumValue") or {}).get("setValues") or [])
     if value_type == "URL":
-        uris = attribute.get("uriValues") or []
-        return (uris[0] or {}).get("uri", "") if uris else ""
-    values = attribute.get("values") or []
+        uris = [str((u or {}).get("uri", "")) for u in (attribute or {}).get("uriValues") or []]
+        uris = [u for u in uris if u]
+        return uris if as_list else (uris[0] if uris else "")
+    values = (attribute or {}).get("values") or []
     if not values:
         return ""
     if value_type == "BOOL":
@@ -524,8 +558,42 @@ def _attribute_value(attribute: dict | None) -> str:
     return str(values[0])
 
 
+def _option_label(meta: dict, value: str) -> str:
+    for option in meta.get("valueMetadata") or []:
+        if str(option.get("value")) == value:
+            return str(option.get("displayName") or value)
+    return value
+
+
+def _summary(meta: dict, value: AttributeValue) -> str:
+    """Short human text for a value, for read-only views and the change log."""
+    if not value:
+        return "Not set"
+    value_type = meta.get("valueType")
+    if value_type == "BOOL":
+        return "Yes" if value == "true" else "No"
+    if isinstance(value, list):
+        if value_type == "REPEATED_ENUM":
+            return ", ".join(_option_label(meta, v) for v in value)
+        return ", ".join(value)
+    if value_type == "ENUM":
+        return _option_label(meta, value)
+    return value
+
+
+def _group_sort_key(name: str) -> tuple[int, str]:
+    try:
+        return (_ATTRIBUTE_GROUP_ORDER.index(name), name)
+    except ValueError:
+        return (len(_ATTRIBUTE_GROUP_ORDER), name)
+
+
 def attribute_fields(snapshot: LocationSnapshot) -> tuple[list[dict], int]:
-    """Editable attributes grouped for the form, and how many were skipped."""
+    """Editable attributes grouped for the form, and how many were skipped.
+
+    Every value type Google offers is editable (BOOL, ENUM, URL, repeatable
+    URL, REPEATED_ENUM); ``skipped`` only counts types Google may add later.
+    """
     current = {a.get("name"): a for a in snapshot.attributes or []}
     groups: dict[str, list[dict[str, Any]]] = {}
     skipped = 0
@@ -537,29 +605,72 @@ def attribute_fields(snapshot: LocationSnapshot) -> tuple[list[dict], int]:
         if value_type not in SUPPORTED_ATTRIBUTE_TYPES:
             skipped += 1
             continue
+        value = _attribute_value(current.get(name), meta)
+        options = [
+            {"value": str(v.get("value")), "label": v.get("displayName") or str(v.get("value"))}
+            for v in meta.get("valueMetadata") or []
+        ]
         item: dict[str, Any] = {
             "name": name,
+            "slug": name.split("/")[-1],
             "label": meta.get("displayName") or name.split("/")[-1].replace("_", " ").capitalize(),
             "type": value_type,
-            "value": _attribute_value(current.get(name)),
-            "options": [
-                {"value": str(v.get("value")), "label": v.get("displayName") or str(v.get("value"))}
-                for v in meta.get("valueMetadata") or []
-            ],
+            "repeatable": _is_list_attribute(meta),
+            "value": value,
+            "is_set": bool(value),
+            "summary": _summary(meta, value),
+            "options": options,
+            # Few choices read better as pills than as a dropdown.
+            "as_pills": value_type == "ENUM" and len(options) <= 4,
+            "links_json": json.dumps(value) if isinstance(value, list) and value_type == "URL" else "[]",
         }
         groups.setdefault(meta.get("groupDisplayName") or "Other", []).append(item)
     ordered: list[dict[str, Any]] = []
-    for group_name in sorted(groups):
-        fields = sorted(groups[group_name], key=lambda item: str(item["label"]))
-        ordered.append({"group": group_name, "fields": fields})
+    for group_name in sorted(groups, key=_group_sort_key):
+        fields = groups[group_name]
+        # Google names some pairs the same, e.g. "Credit cards" (yes/no) and
+        # "Credit cards" (which networks). Tell the multi-choice one apart.
+        labels = [str(f["label"]) for f in fields]
+        for f in fields:
+            if f["type"] == "REPEATED_ENUM" and labels.count(str(f["label"])) > 1:
+                f["label"] = f"{f['label']} accepted"
+        fields = sorted(fields, key=lambda item: str(item["label"]))
+        ordered.append(
+            {
+                "group": group_name,
+                "fields": fields,
+                "set_count": sum(1 for f in fields if f["is_set"]),
+                "total": len(fields),
+            }
+        )
     return ordered, skipped
 
 
-def build_attribute_updates(snapshot: LocationSnapshot, submitted: dict[str, str]) -> tuple[list[dict], list[str]]:
+def _clean_list(raw: AttributeValue | None) -> list[str]:
+    items = raw if isinstance(raw, list) else [raw or ""]
+    seen: list[str] = []
+    for item in items:
+        item = (item or "").strip()
+        if item and item != ATTRIBUTE_LIST_MARKER and item not in seen:
+            seen.append(item)
+    return seen
+
+
+def _clean_scalar(raw: AttributeValue | None) -> str:
+    if isinstance(raw, list):
+        raw = raw[-1] if raw else ""
+    return (raw or "").strip()
+
+
+def build_attribute_updates(
+    snapshot: LocationSnapshot, submitted: dict[str, AttributeValue]
+) -> tuple[list[dict], list[str]]:
     """``(attributes, attribute_mask)`` for the submitted values that differ.
 
-    ``submitted`` maps attribute name to the form's string ("" = unset). An
-    attribute in the mask but absent from the list is deleted on Google.
+    ``submitted`` maps attribute name to the form value: a string for BOOL,
+    ENUM and single URLs ("" = unset), a list for repeatable URLs and
+    REPEATED_ENUM (empty = unset). An attribute in the mask but absent from
+    the list is deleted on Google.
     """
     meta_by_name = {(m.get("parent") or m.get("name")): m for m in snapshot.attribute_metadata or []}
     current = {a.get("name"): a for a in snapshot.attributes or []}
@@ -569,30 +680,63 @@ def build_attribute_updates(snapshot: LocationSnapshot, submitted: dict[str, str
         meta = meta_by_name.get(name)
         if not meta or meta.get("valueType") not in SUPPORTED_ATTRIBUTE_TYPES:
             continue
-        value = (raw or "").strip()
-        if value == _attribute_value(current.get(name)):
-            continue
+        label = meta.get("displayName", name)
         value_type = meta["valueType"]
+        before = _attribute_value(current.get(name), meta)
+
+        if value_type == "REPEATED_ENUM":
+            allowed = {str(v.get("value")) for v in meta.get("valueMetadata") or []}
+            chosen = sorted(_clean_list(raw))
+            if any(v not in allowed for v in chosen):
+                raise ProfileUpdateError(f"{label}: choose from the listed options.")
+            if chosen == before:
+                continue
+            mask.append(name)
+            previous_unset = (current.get(name) or {}).get("repeatedEnumValue", {}).get("unsetValues") or []
+            unset = sorted(str(v) for v in previous_unset if str(v) not in chosen)
+            if chosen or unset:
+                attributes.append(
+                    {
+                        "name": name,
+                        "valueType": "REPEATED_ENUM",
+                        "repeatedEnumValue": {"setValues": chosen, "unsetValues": unset},
+                    }
+                )
+            continue
+
+        if value_type == "URL":
+            uris = _clean_list(raw)
+            if not _is_list_attribute(meta) and len(uris) > 1:
+                raise ProfileUpdateError(f"{label}: only one link is allowed.")
+            for uri in uris:
+                if not _URL_RE.match(uri):
+                    raise ProfileUpdateError(f"{label}: enter a full http(s) address.")
+            if uris == (before if isinstance(before, list) else ([before] if before else [])):
+                continue
+            mask.append(name)
+            if uris:
+                attributes.append({"name": name, "valueType": "URL", "uriValues": [{"uri": u} for u in uris]})
+            continue
+
+        value = _clean_scalar(raw)
+        if value == before:
+            continue
         mask.append(name)
         if not value:
             continue
         if value_type == "BOOL":
             if value not in ("true", "false"):
-                raise ProfileUpdateError(f"{meta.get('displayName', name)}: choose yes or no.")
+                raise ProfileUpdateError(f"{label}: choose yes or no.")
             attributes.append({"name": name, "valueType": "BOOL", "values": [value == "true"]})
-        elif value_type == "ENUM":
+        else:
             allowed = {str(v.get("value")) for v in meta.get("valueMetadata") or []}
             if value not in allowed:
-                raise ProfileUpdateError(f"{meta.get('displayName', name)}: choose one of the listed options.")
+                raise ProfileUpdateError(f"{label}: choose one of the listed options.")
             attributes.append({"name": name, "valueType": "ENUM", "values": [value]})
-        else:
-            if not _URL_RE.match(value):
-                raise ProfileUpdateError(f"{meta.get('displayName', name)}: enter a full http(s) address.")
-            attributes.append({"name": name, "valueType": "URL", "uriValues": [{"uri": value}]})
     return attributes, mask
 
 
-def apply_attributes(account: SocialAccount, user, submitted: dict[str, str]) -> ProfileChange | None:
+def apply_attributes(account: SocialAccount, user, submitted: dict[str, AttributeValue]) -> ProfileChange | None:
     snapshot = ensure_synced(account)
     attributes, mask = build_attribute_updates(snapshot, submitted)
     if not mask:
