@@ -50,6 +50,20 @@ def is_project_level_error(exc: Exception) -> bool:
     return any(marker in msg for marker in _PROJECT_LEVEL_ERRORS)
 
 
+def is_missing_scope_error(exc: Exception) -> bool:
+    """Whether a reconnect could fix this Performance API error.
+
+    Only a missing OAuth scope can (Google says "insufficient authentication
+    scopes" / ACCESS_TOKEN_SCOPE_INSUFFICIENT). A plain 403 "The caller does
+    not have permission" is what Google returns for a location that is not
+    verified, and project-level errors (API disabled, quota 0) are not the
+    user's to fix either, so neither may flag the account for a reconnect.
+    """
+    if is_project_level_error(exc):
+        return False
+    return "scope" in str(exc).lower()
+
+
 def _gbp_rows(account):
     return AccountInsightsSnapshot.objects.filter(social_account=account, raw__source=GBP_PERFORMANCE_SOURCE)
 

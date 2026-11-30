@@ -738,7 +738,7 @@ def _sync_google_business_insights(account, provider, access_token: str, on_date
         except (QuotaExceededError, TokenExpiredError):
             raise
         except Exception as exc:
-            if not gbp_insights.is_project_level_error(exc):
+            if gbp_insights.is_missing_scope_error(exc):
                 _record_analytics_error(account, exc, provider)
             logger.warning("Google Business %s failed for %s: %s", label, account.pk, exc)
 

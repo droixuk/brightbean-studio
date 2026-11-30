@@ -213,6 +213,25 @@ class TestAnalyticsWiring:
         account.refresh_from_db()
         assert account.analytics_needs_reconnect is False
 
+    def test_unverified_location_does_not_ask_for_reconnect(self, account):
+        # Google's answer for a location that is not verified (seen live).
+        from apps.analytics.tasks import _sync_google_business_insights
+
+        provider = _fake_provider()
+        denied = APIError(
+            'Google Business API error 403: {"error": {"code": 403, '
+            '"message": "The caller does not have permission", "status": "PERMISSION_DENIED"}}',
+            platform="Google Business",
+            status_code=403,
+        )
+        provider.get_location_daily_metrics.side_effect = denied
+        provider.get_search_keywords.side_effect = denied
+
+        _sync_google_business_insights(account, provider, "token", TODAY, force=True)
+
+        account.refresh_from_db()
+        assert account.analytics_needs_reconnect is False
+
     def test_scope_error_asks_for_reconnect_and_keywords_still_run(self, account):
         from apps.analytics.tasks import _sync_google_business_insights
 
