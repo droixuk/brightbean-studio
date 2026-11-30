@@ -130,7 +130,11 @@ class TestInstagram:
     def test_online_followers_request(self, mock_request):
         mock_request.return_value = _response({"data": [{"name": "online_followers", "values": []}]})
         assert self._provider().get_channel_online_followers("tok") == {}
-        assert mock_request.call_args.kwargs["params"] == {"metric": "online_followers", "period": "lifetime"}
+        params = mock_request.call_args.kwargs["params"]
+        assert params["metric"] == "online_followers" and params["period"] == "lifetime"
+        # The full 30-day window: without it Meta returns only the (usually
+        # still empty) last two days (seen live).
+        assert params["until"] - params["since"] == 29 * 86400
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +290,8 @@ class TestYouTube:
         mock_request.return_value = _response(
             _report(
                 ["creatorContentType", "views", "estimatedMinutesWatched"],
-                [["VIDEO_ON_DEMAND", 50, 300], ["SHORTS", 900, 120]],
+                # The API answers in camelCase despite the docs (seen live).
+                [["videoOnDemand", 50, 300], ["shorts", 900, 120]],
             )
         )
         out = YouTubeProvider({}).get_channel_content_split("tok", "UCdroix", START, END)
@@ -299,7 +304,7 @@ class TestYouTube:
             "metric": "views",
             "rows": [
                 {"key": "SHORTS", "label": "Shorts", "views": 900, "watch_minutes": 120},
-                {"key": "VIDEO_ON_DEMAND", "label": "Videos", "views": 50, "watch_minutes": 300},
+                {"key": "VIDEO_ON_DEMAND", "label": "Long videos", "views": 50, "watch_minutes": 300},
             ],
         }
 

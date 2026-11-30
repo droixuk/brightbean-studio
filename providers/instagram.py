@@ -939,7 +939,14 @@ class InstagramProvider(SocialProvider):
             "GET",
             f"{BASE_URL}/{ig_user_id}/insights",
             access_token=access_token,
-            params={"metric": "online_followers", "period": "lifetime"},
+            # Without since/until Meta returns only the last two days, which
+            # are usually still empty; ask for its full 30-day window.
+            params={
+                "metric": "online_followers",
+                "period": "lifetime",
+                "since": int(time.time()) - 29 * 86400,
+                "until": int(time.time()),
+            },
         ).json()
         values: list = []
         for entry in body.get("data") or []:

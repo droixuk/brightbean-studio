@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import os
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -1233,7 +1234,10 @@ class YouTubeProvider(SocialProvider):
         )
         out: list[dict] = []
         for row in rows:
-            key = str(row.get("creatorContentType") or "UNSPECIFIED")
+            # The docs list SHORTS / VIDEO_ON_DEMAND, but the API answers in
+            # camelCase ("shorts", "videoOnDemand", "liveStream"); normalise.
+            raw = str(row.get("creatorContentType") or "UNSPECIFIED")
+            key = re.sub(r"(?<=[a-z])(?=[A-Z])", "_", raw).upper()
             out.append(
                 {
                     "key": key,
@@ -1341,7 +1345,7 @@ class YouTubeProvider(SocialProvider):
 
 YOUTUBE_CONTENT_TYPE_LABELS = {
     "SHORTS": "Shorts",
-    "VIDEO_ON_DEMAND": "Videos",
+    "VIDEO_ON_DEMAND": "Long videos",
     "LIVE_STREAM": "Live",
     "STORY": "Stories",
     "UNSPECIFIED": "Other",
