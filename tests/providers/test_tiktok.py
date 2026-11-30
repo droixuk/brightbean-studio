@@ -341,15 +341,13 @@ class TestGetAccountMetrics:
 class TestAccountMetricsPersistence:
     """Integration checks for TikTok's video-only analytics catalog."""
 
-    def test_tiktok_followers_are_not_persisted(self):
+    def test_tiktok_followers_are_persisted(self):
+        # The channel-insights sync snapshots TikTok's follower total (with
+        # user.info.stats), so followers are part of TikTok's catalog now.
         from apps.analytics.tasks import _account_metrics_to_dict
         from providers.types import AccountMetrics
 
-        metrics = AccountMetrics(followers=4200)
-
-        out = _account_metrics_to_dict(metrics, "tiktok")
-
-        assert "followers" not in out
+        assert _account_metrics_to_dict(AccountMetrics(followers=4200), "tiktok")["followers"] == 4200
 
     def test_followers_not_persisted_for_platforms_without_catalog_entry(self):
         from apps.analytics.tasks import _account_metrics_to_dict
@@ -357,14 +355,14 @@ class TestAccountMetricsPersistence:
 
         metrics = AccountMetrics(followers=42)
 
-        for platform in ("facebook", "linkedin_company", "tiktok"):
+        for platform in ("facebook", "linkedin_company"):
             out = _account_metrics_to_dict(metrics, platform)
             assert "followers" not in out, f"unexpected followers leak for {platform}"
 
-    def test_tiktok_catalog_is_video_only(self):
+    def test_tiktok_post_metrics_stay_video_only(self):
         from apps.analytics.metrics import PLATFORM_METRICS, post_metrics_for
 
-        assert PLATFORM_METRICS["tiktok"] == ["views", "likes", "comments", "shares", "engagement"]
+        assert PLATFORM_METRICS["tiktok"] == ["views", "likes", "comments", "shares", "followers", "engagement"]
         assert post_metrics_for("tiktok") == ["views", "likes", "comments", "shares", "engagement"]
 
 

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import html
 import logging
-import re
 import os
+import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode, urlsplit
