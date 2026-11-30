@@ -107,3 +107,70 @@ def fetch_insights_safe(
     if require_success and not successful_response and first_error is not None:
         raise first_error
     return values, errors
+
+
+# ---------------------------------------------------------------------------
+# Channel insights (``apps.analytics.channel_sync``)
+# ---------------------------------------------------------------------------
+
+
+def parse_demographic_breakdown(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rows of one ``follower_demographics`` breakdown, as ``{"key", "label", "value"}``.
+
+    Instagram and Threads answer ``metric=follower_demographics&breakdown=X``
+    in the same shape::
+
+        {"data": [{"name": "follower_demographics",
+                   "total_value": {"breakdowns": [{"dimension_keys": ["country"],
+                                                   "results": [{"dimension_values": ["GB"],
+                                                                "value": 120}]}]}}]}
+
+    The label is the raw key; the sync relabels (country names, genders).
+    Largest first. An account under the 100-follower floor gets an empty list.
+    """
+    rows: dict[str, float] = {}
+    for entry in data.get("data") or []:
+        for breakdown in (entry.get("total_value") or {}).get("breakdowns") or []:
+            for result in breakdown.get("results") or []:
+                values = result.get("dimension_values") or []
+                key = ", ".join(str(v) for v in values if v not in (None, ""))
+                if not key:
+                    continue
+                try:
+                    rows[key] = rows.get(key, 0) + float(result.get("value") or 0)
+                except (TypeError, ValueError):
+                    continue
+    out: list[dict[str, Any]] = [
+        {"key": key, "label": key, "value": int(v) if float(v).is_integer() else v} for key, v in rows.items()
+    ]
+    out.sort(key=lambda row: row["value"], reverse=True)
+    return out
+
+
+def fetch_demographics(
+    request: Callable[..., Any],
+    *,
+    endpoint: str,
+    access_token: str,
+    base_params: dict[str, Any],
+    breakdowns: tuple[str, ...] = ("age", "gender", "country", "city"),
+) -> dict[str, Any]:
+    """One request per breakdown (Meta allows one at a time), partial results kept.
+
+    Returns ``{"age": [...], "gender": [...], ...}`` for the breakdowns that
+    answered. Raises the first error only when every breakdown failed, so a
+    city breakdown Meta refuses cannot throw away age and gender.
+    """
+    out: dict[str, Any] = {}
+    first_error: APIError | None = None
+    for breakdown in breakdowns:
+        try:
+            resp = request("GET", endpoint, access_token=access_token, params={**base_params, "breakdown": breakdown})
+        except APIError as exc:
+            first_error = first_error or exc
+            logger.info("Meta follower_demographics breakdown %s unavailable at %s: %s", breakdown, endpoint, exc)
+            continue
+        out[breakdown] = parse_demographic_breakdown(resp.json())
+    if not out and first_error is not None:
+        raise first_error
+    return out

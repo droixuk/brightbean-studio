@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from datetime import date, datetime
 from urllib.parse import urlencode
 
 from .base import SocialProvider
-from .exceptions import OAuthError, PublishError
+from .exceptions import APIError, OAuthError, PublishError
 from .types import (
     AccountMetrics,
     AccountProfile,
@@ -648,6 +649,72 @@ class GoogleBusinessProvider(SocialProvider):
         )
         return _parse_search_keywords(resp.json())
 
+    # ------------------------------------------------------------------
+    # Channel insights (``apps.analytics.channel_sync``)
+    #
+    # Returns data in the ``apps.analytics.channel_insights`` contract shape.
+    # ------------------------------------------------------------------
+
+    def get_channel_profile_extras(self, access_token: str) -> dict:
+        """Rating, review count, Maps link and verification state.
+
+        Three independent reads (v4 reviews, Business Information metadata,
+        Verifications ``VoiceOfMerchantState``). An unverified location is
+        refused some of them with a 403, so each part that fails is left out;
+        only all three failing raises (the first error). A rate-limit or quota
+        refusal is never swallowed: the sync must stop calling.
+        """
+        location_id = _location_resource(self.credentials.get("location_id") or "")
+        out: dict = {}
+        first_error: Exception | None = None
+
+        def attempt(fetch) -> None:
+            nonlocal first_error
+            try:
+                out.update(fetch())
+            except (APIError, PublishError) as exc:
+                first_error = first_error or exc
+                logger.info("Google Business channel insight part unavailable for %s: %s", location_id, exc)
+
+        attempt(lambda: self._channel_review_summary(access_token))
+        attempt(lambda: self._channel_maps_url(access_token, location_id))
+        attempt(lambda: self._channel_verification(access_token, location_id))
+        if not out and first_error is not None:
+            raise first_error
+        return out
+
+    def _channel_review_summary(self, access_token: str) -> dict:
+        body = self._request(
+            "GET",
+            f"{POSTS_API}/{self._post_parent(access_token)}/reviews",
+            access_token=access_token,
+            params={"pageSize": 1},
+        ).json()
+        out: dict = {}
+        if body.get("averageRating") is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                out["rating"] = round(float(body["averageRating"]), 2)
+        out["review_count"] = _to_int(body.get("totalReviewCount"))
+        return out
+
+    def _channel_maps_url(self, access_token: str, location_id: str) -> dict:
+        body = self._request(
+            "GET",
+            f"{BUSINESS_INFO_API}/{location_id}",
+            access_token=access_token,
+            params={"readMask": "metadata"},
+        ).json()
+        maps_url = (body.get("metadata") or {}).get("mapsUri")
+        return {"maps_url": maps_url} if maps_url else {}
+
+    def _channel_verification(self, access_token: str, location_id: str) -> dict:
+        body = self._request(
+            "GET",
+            f"{VERIFICATIONS_API}/{location_id}/VoiceOfMerchantState",
+            access_token=access_token,
+        ).json()
+        return {"verification_state": verification_state(body)}
+
 
 # ----------------------------------------------------------------------
 # Local post payloads (``publish_post``)
@@ -917,3 +984,30 @@ def _parse_search_keywords(data: dict) -> list[GBPSearchKeyword]:
     # Exact counts first (largest first), then thresholds (largest bound first).
     out.sort(key=lambda k: (k.value is None, -(k.value if k.value is not None else (k.threshold or 0))))
     return out
+
+
+# ----------------------------------------------------------------------
+# Channel insights (``GoogleBusinessProvider.get_channel_profile_extras``)
+# ----------------------------------------------------------------------
+
+VERIFICATIONS_API = "https://mybusinessverifications.googleapis.com/v1"
+
+
+def verification_state(voice_of_merchant: dict) -> str:
+    """Map a ``VoiceOfMerchantState`` to the contract's ``verification_state``.
+
+    ``hasVoiceOfMerchant`` means the listing is verified and its edits go
+    live. Otherwise Google names what is in the way: a guideline violation
+    reads "suspended", a pending verification (or the wait after one)
+    "pending", and anything else "unverified".
+    https://developers.google.com/my-business/reference/verifications/rest/v1/VoiceOfMerchantState
+    """
+    if voice_of_merchant.get("hasVoiceOfMerchant"):
+        return "verified"
+    if "complyWithGuidelines" in voice_of_merchant:
+        return "suspended"
+    if (voice_of_merchant.get("verify") or {}).get("hasPendingVerification") or (
+        "waitForVoiceOfMerchant" in voice_of_merchant
+    ):
+        return "pending"
+    return "unverified"

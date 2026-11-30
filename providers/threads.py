@@ -7,7 +7,8 @@ import time
 from urllib.parse import urlencode
 
 from .base import SocialProvider
-from .exceptions import OAuthError, PublishError
+from .exceptions import APIError, OAuthError, PublishError
+from .meta_insights import fetch_demographics
 from .types import (
     AccountProfile,
     AuthType,
@@ -509,3 +510,78 @@ class ThreadsProvider(SocialProvider):
                 "raw": data,
             },
         )
+
+    # ------------------------------------------------------------------
+    # Channel insights (``apps.analytics.channel_sync``)
+    #
+    # Each method returns data in the ``apps.analytics.channel_insights``
+    # contract shape (labels are finalized by the sync) and raises on a
+    # failed request so the sync can store the error per kind.
+    # ------------------------------------------------------------------
+
+    def get_channel_profile_extras(self, access_token: str) -> dict:
+        """Bio, verification and the current follower total.
+
+        Threads has no follower count on the profile node; it comes from the
+        ``followers_count`` user insight, which is fetched separately so a
+        refused insight still leaves the profile fields. ``follower_count``
+        rides along for the sync, which snapshots it daily.
+        """
+        body = self._request(
+            "GET",
+            f"{API_BASE}/me",
+            access_token=access_token,
+            params={"fields": "id,username,name,threads_profile_picture_url,threads_biography,is_verified"},
+        ).json()
+        out = threads_profile_extras(body)
+        try:
+            followers = self.get_channel_follower_count(access_token)
+        except APIError as exc:
+            logger.info("Threads followers_count insight unavailable: %s", exc)
+            followers = None
+        if followers is not None:
+            out["follower_count"] = followers
+        return out
+
+    def get_channel_follower_count(self, access_token: str) -> int | None:
+        body = self._request(
+            "GET",
+            f"{API_BASE}/me/threads_insights",
+            access_token=access_token,
+            params={"metric": "followers_count"},
+        ).json()
+        for entry in body.get("data") or []:
+            if entry.get("name") != "followers_count":
+                continue
+            value = (entry.get("total_value") or {}).get("value")
+            if value is None and entry.get("values"):
+                value = (entry["values"][-1] or {}).get("value")
+            try:
+                return int(value) if value is not None else None
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def get_channel_demographics(self, access_token: str) -> dict:
+        """Follower country, city, age and gender (needs 100+ followers)."""
+        breakdowns = fetch_demographics(
+            self._request,
+            endpoint=f"{API_BASE}/me/threads_insights",
+            access_token=access_token,
+            base_params={"metric": "follower_demographics"},
+            breakdowns=("country", "city", "age", "gender"),
+        )
+        return {"source": "followers", "unit": "count", **breakdowns}
+
+
+def threads_profile_extras(body: dict) -> dict:
+    """Map the Threads ``/me`` node to ``profile_extras``."""
+    out: dict = {}
+    username = body.get("username") or ""
+    if username:
+        out["profile_url"] = f"https://www.threads.com/@{username}"
+    if body.get("threads_biography"):
+        out["bio"] = body["threads_biography"]
+    if "is_verified" in body:
+        out["verified"] = bool(body["is_verified"])
+    return out

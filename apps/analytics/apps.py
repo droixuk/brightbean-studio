@@ -21,6 +21,19 @@ class AnalyticsConfig(AppConfig):
         # use ``post_migrate`` so the task table exists before we touch it;
         # mirrors the pattern in apps/publisher/apps.py.
         post_migrate.connect(self._register_sync_task, sender=self)
+        post_migrate.connect(self._register_channel_insights_task, sender=self)
+
+    @staticmethod
+    def _register_channel_insights_task(sender, **kwargs):
+        """Idempotently register the daily channel-insights fan-out."""
+        from apps.analytics.tasks import CHANNEL_INSIGHTS_INTERVAL_SECONDS, sync_all_channel_insights
+        from apps.common.background import register_recurring_task
+
+        register_recurring_task(
+            sync_all_channel_insights,
+            repeat=CHANNEL_INSIGHTS_INTERVAL_SECONDS,
+            verbose_name="sync_all_channel_insights",
+        )
 
     @staticmethod
     def _register_sync_task(sender, **kwargs):

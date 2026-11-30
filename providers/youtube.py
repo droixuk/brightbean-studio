@@ -1184,3 +1184,286 @@ class YouTubeProvider(SocialProvider):
         except Exception:
             logger.warning("YouTube revocation deferred; retry via encrypted outbox")
             return False
+
+    # ------------------------------------------------------------------
+    # Channel insights (``apps.analytics.channel_sync``)
+    #
+    # Each method returns data in the ``apps.analytics.channel_insights``
+    # contract shape (labels are finalized by the sync) and raises on a
+    # failed request so the sync can store the error per kind. Analytics
+    # reports spend the separate Analytics quota; the two Data API calls
+    # (``channels.list``, ``videos.list``) cost 1 unit each.
+    # ------------------------------------------------------------------
+
+    def get_channel_profile_extras(self, access_token: str, channel_id: str | None = None) -> dict:
+        """Description, banner, custom URL and lifetime counts (1 unit)."""
+        body = self._request(
+            "GET",
+            f"{API_BASE}/channels",
+            access_token=access_token,
+            params={"part": "snippet,statistics,brandingSettings", "mine": "true"},
+        ).json()
+        items = body.get("items") or []
+        channel = next((item for item in items if channel_id and item.get("id") == channel_id), None)
+        if channel is None and items:
+            channel = items[0]
+        return youtube_profile_extras(channel or {})
+
+    def _channel_insight_rows(self, access_token: str, channel_id: str | None, start, end, **params) -> list[dict]:
+        """One Analytics ``reports.query``, each row as ``{column: value}``."""
+        query = {
+            "ids": f"channel=={channel_id}" if channel_id else "channel==MINE",
+            "startDate": start.isoformat(),
+            "endDate": end.isoformat(),
+            **params,
+        }
+        body = self._request("GET", f"{ANALYTICS_BASE}/reports", access_token=access_token, params=query).json()
+        columns = [header.get("name") for header in body.get("columnHeaders") or []]
+        return [dict(zip(columns, cells, strict=False)) for cells in body.get("rows") or []]
+
+    def get_channel_content_split(self, access_token: str, channel_id: str | None, start, end) -> dict:
+        """Views and watch minutes per content type (Shorts, videos, live)."""
+        rows = self._channel_insight_rows(
+            access_token,
+            channel_id,
+            start,
+            end,
+            dimensions="creatorContentType",
+            metrics="views,estimatedMinutesWatched",
+        )
+        out: list[dict] = []
+        for row in rows:
+            key = str(row.get("creatorContentType") or "UNSPECIFIED")
+            out.append(
+                {
+                    "key": key,
+                    "label": YOUTUBE_CONTENT_TYPE_LABELS.get(key, key.replace("_", " ").title()),
+                    "views": _as_int(row.get("views")),
+                    "watch_minutes": _as_int(row.get("estimatedMinutesWatched")),
+                }
+            )
+        out.sort(key=lambda row: row["views"], reverse=True)
+        return {"range_days": (end - start).days + 1, "metric": "views", "rows": out}
+
+    def get_channel_traffic_sources(self, access_token: str, channel_id: str | None, start, end) -> dict:
+        """Views per traffic source type, largest first."""
+        rows = self._channel_insight_rows(
+            access_token,
+            channel_id,
+            start,
+            end,
+            dimensions="insightTrafficSourceType",
+            metrics="views",
+            sort="-views",
+        )
+        out: list[dict] = []
+        for row in rows:
+            key = str(row.get("insightTrafficSourceType") or "")
+            if not key:
+                continue
+            out.append(
+                {
+                    "key": key,
+                    "label": YOUTUBE_TRAFFIC_SOURCE_LABELS.get(key, key.replace("_", " ").capitalize()),
+                    "views": _as_int(row.get("views")),
+                }
+            )
+        out.sort(key=lambda row: row["views"], reverse=True)
+        return {"range_days": (end - start).days + 1, "rows": out}
+
+    def get_channel_demographics(self, access_token: str, channel_id: str | None, start, end) -> dict:
+        """Viewer age, gender and country, all as a percentage of views.
+
+        Age and gender come from ``viewerPercentage`` (YouTube's own share of
+        signed-in viewers); country views are turned into a share of the
+        reported total so the whole kind keeps one ``unit``. One half failing
+        keeps the other; both failing raises.
+        """
+        out: dict = {"source": "viewers", "unit": "percent"}
+        first_error: APIError | None = None
+        try:
+            rows = self._channel_insight_rows(
+                access_token, channel_id, start, end, dimensions="ageGroup,gender", metrics="viewerPercentage"
+            )
+            out.update(youtube_age_gender(rows))
+        except APIError as exc:
+            first_error = exc
+        try:
+            rows = self._channel_insight_rows(
+                access_token,
+                channel_id,
+                start,
+                end,
+                dimensions="country",
+                metrics="views",
+                sort="-views",
+                maxResults=250,
+            )
+            out["country"] = youtube_country_share(rows)
+        except APIError:
+            if first_error is not None:
+                raise
+        return out
+
+    def get_channel_top_content(self, access_token: str, channel_id: str | None, start, end, *, limit=10) -> dict:
+        """The most viewed videos of the window, with titles (1 Data API unit)."""
+        rows = self._channel_insight_rows(
+            access_token,
+            channel_id,
+            start,
+            end,
+            dimensions="video",
+            metrics="views,likes,comments",
+            sort="-views",
+            maxResults=limit,
+        )
+        ids = [str(row.get("video")) for row in rows if row.get("video")]
+        snippets = self.get_video_snippets(access_token, ids) if ids else {}
+        out: list[dict] = []
+        for row in rows:
+            video_id = str(row.get("video") or "")
+            if not video_id:
+                continue
+            meta = snippets.get(video_id) or {}
+            out.append(
+                {
+                    "id": video_id,
+                    "title": meta.get("title") or "",
+                    "thumbnail_url": meta.get("thumbnail_url") or "",
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "views": _as_int(row.get("views")),
+                    "likes": _as_int(row.get("likes")),
+                    "comments": _as_int(row.get("comments")),
+                }
+            )
+        return {"range_days": (end - start).days + 1, "rows": out}
+
+
+YOUTUBE_CONTENT_TYPE_LABELS = {
+    "SHORTS": "Shorts",
+    "VIDEO_ON_DEMAND": "Videos",
+    "LIVE_STREAM": "Live",
+    "STORY": "Stories",
+    "UNSPECIFIED": "Other",
+}
+
+# https://developers.google.com/youtube/analytics/dimensions#Traffic_Source_Dimensions
+YOUTUBE_TRAFFIC_SOURCE_LABELS = {
+    "ADVERTISING": "YouTube advertising",
+    "ANNOTATION": "Annotations",
+    "CAMPAIGN_CARD": "Campaign cards",
+    "END_SCREEN": "End screens",
+    "EXT_URL": "External",
+    "HASHTAGS": "Hashtag pages",
+    "IMMERSIVE_LIVE": "Immersive live",
+    "LIVE_REDIRECT": "Live redirects",
+    "NO_LINK_EMBEDDED": "Embedded players",
+    "NO_LINK_OTHER": "Direct or unknown",
+    "NOTIFICATION": "Notifications",
+    "PLAYLIST": "Playlists",
+    "PRODUCT_PAGE": "Product pages",
+    "PROMOTED": "Promoted",
+    "RELATED_VIDEO": "Suggested videos",
+    "SHORTS": "Shorts feed",
+    "SHORTS_CONTENT_LINKS": "Shorts related links",
+    "SOUND_PAGE": "Sound pages",
+    "SUBSCRIBER": "Browse features",
+    "VIDEO_REMIXES": "Remixes",
+    "YT_CHANNEL": "Channel pages",
+    "YT_OTHER_PAGE": "Other YouTube features",
+    "YT_PLAYLIST_PAGE": "Playlist pages",
+    "YT_SEARCH": "YouTube search",
+}
+
+YOUTUBE_GENDER_LABELS = {"female": "Female", "male": "Male", "user_specified": "Other"}
+
+
+def _as_int(value) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _as_float(value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def youtube_profile_extras(channel: dict) -> dict:
+    """Map a ``channels.list`` item to ``profile_extras`` (+ ``follower_count``)."""
+    out: dict = {}
+    snippet = channel.get("snippet") or {}
+    stats = channel.get("statistics") or {}
+    custom_url = snippet.get("customUrl") or ""
+    if custom_url:
+        out["profile_url"] = f"https://www.youtube.com/{custom_url}"
+    elif channel.get("id"):
+        out["profile_url"] = f"https://www.youtube.com/channel/{channel['id']}"
+    if snippet.get("description"):
+        out["bio"] = snippet["description"]
+    banner = ((channel.get("brandingSettings") or {}).get("image") or {}).get("bannerExternalUrl")
+    if banner:
+        out["banner_url"] = banner
+    for src, key in (("viewCount", "view_count"), ("videoCount", "video_count")):
+        if src in stats:
+            out[key] = _as_int(stats[src])
+    if "subscriberCount" in stats and not stats.get("hiddenSubscriberCount"):
+        out["follower_count"] = _as_int(stats["subscriberCount"])
+    return out
+
+
+def youtube_age_gender(rows: list[dict]) -> dict:
+    """Collapse ``ageGroup x gender`` viewer percentages into two lists.
+
+    Each row's ``viewerPercentage`` is a share of all viewers, so an age
+    group's share is the sum over genders and a gender's the sum over ages.
+    """
+    ages: dict[str, float] = {}
+    genders: dict[str, float] = {}
+    for row in rows:
+        pct = _as_float(row.get("viewerPercentage"))
+        age = str(row.get("ageGroup") or "")
+        gender = str(row.get("gender") or "")
+        if age:
+            ages[age] = ages.get(age, 0.0) + pct
+        if gender:
+            genders[gender] = genders.get(gender, 0.0) + pct
+    out: dict = {}
+    if ages:
+        out["age"] = sorted(
+            ({"key": key, "label": _youtube_age_label(key), "value": round(value, 1)} for key, value in ages.items()),
+            key=lambda row: row["value"],
+            reverse=True,
+        )
+    if genders:
+        out["gender"] = sorted(
+            (
+                {"key": key, "label": YOUTUBE_GENDER_LABELS.get(key, key.title()), "value": round(value, 1)}
+                for key, value in genders.items()
+            ),
+            key=lambda row: row["value"],
+            reverse=True,
+        )
+    return out
+
+
+def _youtube_age_label(key: str) -> str:
+    """``age18-24`` -> ``18-24``; ``age65-`` -> ``65+``."""
+    label = key.removeprefix("age")
+    return f"{label[:-1]}+" if label.endswith("-") else label
+
+
+def youtube_country_share(rows: list[dict], *, top: int = 25) -> list[dict]:
+    """Country views as a percentage of all reported views, top ``top``."""
+    views = {str(row.get("country")): _as_int(row.get("views")) for row in rows if row.get("country")}
+    total = sum(views.values())
+    if not total:
+        return []
+    out: list[dict] = [
+        {"key": key, "label": key, "value": round(value * 100 / total, 1)} for key, value in views.items()
+    ]
+    out.sort(key=lambda row: row["value"], reverse=True)
+    return out[:top]

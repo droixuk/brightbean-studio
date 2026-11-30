@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from datetime import time as dt_time
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from .base import SocialProvider
 from .exceptions import APIError, MessagingError, OAuthError, ProviderError, PublishError, WebhookChannelError
@@ -19,7 +21,7 @@ from .meta_comments import (
     find_own_instagram_comment,
     resolve_comment_reply_target,
 )
-from .meta_insights import fetch_insights_safe
+from .meta_insights import fetch_demographics, fetch_insights_safe
 from .meta_messaging import (
     InstagramMessageBatch,
     build_send_payload,
@@ -890,3 +892,145 @@ class InstagramProvider(SocialProvider):
         except APIError as exc:
             logger.debug("Instagram media fields unavailable for %s: %s", media_id, exc)
             return {}
+
+    # ------------------------------------------------------------------
+    # Channel insights (``apps.analytics.channel_sync``)
+    #
+    # Each method returns data in the ``apps.analytics.channel_insights``
+    # contract shape (labels are finalized by the sync). They raise on a
+    # failed request so the sync can store the error per kind.
+    # ------------------------------------------------------------------
+
+    def get_channel_profile_extras(self, access_token: str) -> dict:
+        """Bio, website and counts from the IG user node.
+
+        ``follower_count`` rides along for the sync to pop; it is not part of
+        the ``profile_extras`` contract.
+        """
+        ig_user_id = self._get_ig_user_id(access_token)
+        body = self._request(
+            "GET",
+            f"{BASE_URL}/{ig_user_id}",
+            access_token=access_token,
+            params={"fields": ",".join(INSTAGRAM_CHANNEL_PROFILE_FIELDS)},
+        ).json()
+        return instagram_profile_extras(body)
+
+    def get_channel_demographics(self, access_token: str) -> dict:
+        """Follower age, gender, country and city (needs 100+ followers)."""
+        ig_user_id = self._get_ig_user_id(access_token)
+        breakdowns = fetch_demographics(
+            self._request,
+            endpoint=f"{BASE_URL}/{ig_user_id}/insights",
+            access_token=access_token,
+            base_params={
+                "metric": "follower_demographics",
+                "period": "lifetime",
+                "timeframe": "this_month",
+                "metric_type": "total_value",
+            },
+        )
+        return {"source": "followers", "unit": "count", **breakdowns}
+
+    def get_channel_online_followers(self, access_token: str) -> dict:
+        """When followers are online, as a weekday x hour grid in UTC."""
+        ig_user_id = self._get_ig_user_id(access_token)
+        body = self._request(
+            "GET",
+            f"{BASE_URL}/{ig_user_id}/insights",
+            access_token=access_token,
+            params={"metric": "online_followers", "period": "lifetime"},
+        ).json()
+        values: list = []
+        for entry in body.get("data") or []:
+            if entry.get("name") == "online_followers":
+                values.extend(entry.get("values") or [])
+        return online_followers_grid(values)
+
+
+INSTAGRAM_CHANNEL_PROFILE_FIELDS = (
+    "username",
+    "name",
+    "biography",
+    "website",
+    "profile_picture_url",
+    "followers_count",
+    "follows_count",
+    "media_count",
+)
+
+# Meta reports ``online_followers`` hours in Pacific time (the time zone of
+# every lifetime Instagram insight's ``end_time``), one value per day for the
+# last 30 days. See ``online_followers_grid``.
+INSTAGRAM_INSIGHTS_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def _int_or_none(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def instagram_profile_extras(body: dict) -> dict:
+    """Map the IG user node to ``profile_extras`` (+ ``follower_count``)."""
+    out: dict = {}
+    username = body.get("username") or ""
+    if username:
+        out["profile_url"] = f"https://www.instagram.com/{username}/"
+    if body.get("biography"):
+        out["bio"] = body["biography"]
+    if body.get("website"):
+        out["website"] = body["website"]
+    for src, key in (
+        ("follows_count", "following_count"),
+        ("media_count", "media_count"),
+        ("followers_count", "follower_count"),
+    ):
+        value = _int_or_none(body.get(src))
+        if value is not None:
+            out[key] = value
+    return out
+
+
+def online_followers_grid(values: list) -> dict:
+    """Average followers online per (weekday, hour), converted to UTC.
+
+    Each ``values`` item is ``{"value": {"0": n, ..., "23": n}, "end_time":
+    "2026-11-02T08:00:00+0000"}``. ``end_time`` closes the day the counts
+    belong to, so the day is the Pacific date just before it, and hour ``h``
+    is ``h:00`` Pacific on that day (DST handled by ``zoneinfo``). Every
+    (day, hour) is moved to UTC and the counts are averaged over the days
+    that land on each UTC weekday/hour cell.
+
+    Returns ``{}`` when Instagram sent no counts (small or new accounts get
+    empty ``value`` dicts), so the page can say "not available" instead of
+    drawing an all-zero grid.
+    """
+    sums = [[0.0] * 24 for _ in range(7)]
+    counts = [[0] * 24 for _ in range(7)]
+    seen = False
+    for item in values:
+        hours = item.get("value") if isinstance(item, dict) else None
+        end_time = item.get("end_time") if isinstance(item, dict) else None
+        if not isinstance(hours, dict) or not hours or not end_time:
+            continue
+        try:
+            closes = datetime.strptime(end_time, "%Y-%m-%dT%H:%M:%S%z").astimezone(INSTAGRAM_INSIGHTS_TZ)
+        except ValueError:
+            continue
+        day = (closes - timedelta(seconds=1)).date()
+        for hour_key, count in hours.items():
+            hour = _int_or_none(hour_key)
+            value = _int_or_none(count)
+            if hour is None or value is None or not 0 <= hour <= 23:
+                continue
+            local = datetime.combine(day, dt_time(hour), tzinfo=INSTAGRAM_INSIGHTS_TZ)
+            utc = local.astimezone(UTC)
+            sums[utc.weekday()][utc.hour] += value
+            counts[utc.weekday()][utc.hour] += 1
+            seen = True
+    if not seen:
+        return {}
+    grid = [[round(sums[d][h] / counts[d][h]) if counts[d][h] else 0 for h in range(24)] for d in range(7)]
+    return {"tz": "UTC", "grid": grid}

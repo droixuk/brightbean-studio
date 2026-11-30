@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode, urlparse
@@ -10,7 +11,7 @@ from .base import SocialProvider
 from .exceptions import APIError, OAuthError, ProviderError, PublishError
 from .meta_accounts import fetch_me_accounts, page_can_publish
 from .meta_comments import parse_graph_time
-from .meta_insights import fetch_insights_safe, parse_insights_response
+from .meta_insights import fetch_insights_safe, is_meta_permission_error, parse_insights_response
 from .meta_messaging import (
     build_send_payload,
     dm_extra,
@@ -1265,3 +1266,114 @@ class FacebookProvider(SocialProvider):
         connect show the full permission dialog instead of "continue sharing?".
         """
         return False
+
+    # ------------------------------------------------------------------
+    # Channel insights (``apps.analytics.channel_sync``)
+    #
+    # Each method returns data in the ``apps.analytics.channel_insights``
+    # contract shape (labels are finalized by the sync) and raises on a
+    # failed request so the sync can store the error per kind.
+    # ------------------------------------------------------------------
+
+    def get_channel_profile_extras(self, access_token: str) -> dict:
+        """About, category, website, cover and verification of the Page.
+
+        ``verification_status`` is gone from newer Graph versions for most
+        Pages; a "nonexisting field" refusal is retried without it rather
+        than losing the rest. ``follower_count`` rides along for the sync.
+        """
+        page_id = self.credentials.get("page_id", "me")
+        fields = list(FACEBOOK_CHANNEL_PROFILE_FIELDS)
+        try:
+            body = self._request(
+                "GET", f"{BASE_URL}/{page_id}", access_token=access_token, params={"fields": ",".join(fields)}
+            ).json()
+        except APIError as exc:
+            if is_meta_permission_error(exc):
+                raise
+            fields.remove("verification_status")
+            body = self._request(
+                "GET", f"{BASE_URL}/{page_id}", access_token=access_token, params={"fields": ",".join(fields)}
+            ).json()
+        return facebook_profile_extras(body)
+
+    def get_channel_demographics(self, access_token: str) -> dict:
+        """Follower country and city, from whichever Page metric still answers.
+
+        Meta has renamed and retired these more than once
+        (``page_fans_country`` → ``page_follows_country``), so each breakdown
+        tries its candidates in order. Raises only when every candidate of
+        every breakdown failed.
+        """
+        page_id = self.credentials.get("page_id", "me")
+        endpoint = f"{BASE_URL}/{page_id}/insights"
+        out: dict = {"source": "followers", "unit": "count"}
+        first_error: APIError | None = None
+        for breakdown, candidates in FACEBOOK_DEMOGRAPHIC_METRICS.items():
+            for metric in candidates:
+                try:
+                    body = self._request("GET", endpoint, access_token=access_token, params={"metric": metric}).json()
+                except APIError as exc:
+                    first_error = first_error or exc
+                    logger.info("Facebook page metric %s unavailable for %s: %s", metric, page_id, exc)
+                    continue
+                # A retired metric often answers 200 with no data; keep
+                # trying the next name, but remember the (empty) answer.
+                out[breakdown] = facebook_breakdown_rows(body)
+                if out[breakdown]:
+                    break
+        if not any(key in out for key in FACEBOOK_DEMOGRAPHIC_METRICS) and first_error is not None:
+            raise first_error
+        return out
+
+
+FACEBOOK_CHANNEL_PROFILE_FIELDS = (
+    "name",
+    "username",
+    "link",
+    "about",
+    "category",
+    "website",
+    "cover",
+    "followers_count",
+    "verification_status",
+)
+
+FACEBOOK_DEMOGRAPHIC_METRICS: dict[str, tuple[str, ...]] = {
+    "country": ("page_follows_country", "page_fans_country"),
+    "city": ("page_follows_city", "page_fans_city"),
+}
+
+
+def facebook_profile_extras(body: dict) -> dict:
+    """Map the Page node to ``profile_extras`` (+ ``follower_count``)."""
+    out: dict = {}
+    for src, key in (("about", "bio"), ("link", "profile_url"), ("category", "category"), ("website", "website")):
+        if body.get(src):
+            out[key] = body[src]
+    cover = (body.get("cover") or {}).get("source")
+    if cover:
+        out["cover_url"] = cover
+    status = body.get("verification_status")
+    if status:
+        out["verified"] = status in ("blue_verified", "gray_verified")
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        out["follower_count"] = int(body["followers_count"])
+    return out
+
+
+def facebook_breakdown_rows(body: dict) -> list[dict]:
+    """``{"GB": 120, ...}`` from the latest value of a Page breakdown metric, as rows."""
+    latest: dict = {}
+    for entry in body.get("data") or []:
+        for item in entry.get("values") or []:
+            if isinstance(item.get("value"), dict) and item["value"]:
+                latest = item["value"]
+    rows: list[dict] = []
+    for key, value in latest.items():
+        try:
+            rows.append({"key": str(key), "label": str(key), "value": int(value)})
+        except (TypeError, ValueError):
+            continue
+    rows.sort(key=lambda row: row["value"], reverse=True)
+    return rows

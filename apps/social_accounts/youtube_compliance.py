@@ -226,7 +226,12 @@ def _mark_channel_unavailable(account) -> None:
 
 
 def _delete_expired(account, now):
-    from apps.analytics.models import AccountInsightsSnapshot, PostInsightsSnapshot, YouTubePeriodReport
+    from apps.analytics.models import (
+        AccountInsightsSnapshot,
+        ChannelInsight,
+        PostInsightsSnapshot,
+        YouTubePeriodReport,
+    )
     from apps.composer.models import PlatformPost
     from apps.inbox.models import InboxMessage, YouTubeVideoMeta
     from apps.notifications.models import Notification
@@ -291,6 +296,9 @@ def _delete_expired(account, now):
     ).values("pk")
     old_statistics.exclude(pk__in=current_lifetime).delete()
     YouTubePeriodReport.objects.filter(social_account=account, captured_at__lte=cutoff).delete()
+    # Channel insights are refreshed daily; a row the sync has not refreshed
+    # within the window (its ``captured_at`` is the last successful fetch) goes.
+    ChannelInsight.objects.filter(social_account=account, captured_at__lte=cutoff).delete()
     # Historical statistics may stay for 180 days; arbitrary response bodies
     # and errors are not granted that extension.
     AccountInsightsSnapshot.objects.filter(

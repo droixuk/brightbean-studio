@@ -69,6 +69,27 @@ def enqueue_analytics_backfill(sender, instance: SocialAccount, created: bool, u
         transaction.on_commit(lambda: backfill_account_analytics(str(instance.id), remove_existing_tasks=True))
     else:
         backfill_account_analytics(str(instance.id), remove_existing_tasks=True)
+    _enqueue_channel_insights(instance)
+
+
+# Delay after a connect before the channel-insights fetch, so the analytics
+# backfill (queued at the same moment) gets the worker first.
+CHANNEL_INSIGHTS_CONNECT_DELAY_SECONDS = 120
+
+
+def _enqueue_channel_insights(instance: SocialAccount) -> None:
+    """Fill the channel page's insights right after a (re)connect, not tomorrow."""
+    from .channel_sync import SUPPORTED_PLATFORMS
+    from .tasks import sync_account_channel_insights
+
+    if instance.platform not in SUPPORTED_PLATFORMS:
+        return
+    account_id = str(instance.id)
+    transaction.on_commit(
+        lambda: sync_account_channel_insights(
+            account_id, schedule=CHANNEL_INSIGHTS_CONNECT_DELAY_SECONDS, remove_existing_tasks=True
+        )
+    )
 
 
 @receiver(pre_save, sender=AnalyticsPlatformConfig)

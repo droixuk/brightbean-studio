@@ -169,9 +169,15 @@ class TikTokProvider(SocialProvider):
 
     @property
     def analytics_only_scopes(self) -> list[str]:
-        # ``video.list`` lets us read per-video stats. Keep TikTok analytics
-        # video-only so sandbox apps don't need the profile/stat scopes.
-        return ["video.list"]
+        # ``video.list`` lets us read per-video stats. ``user.info.profile``
+        # (bio, verified, profile link) and ``user.info.stats`` (follower,
+        # following, likes and video counts) feed the channel page. All three
+        # are analytics-only, so switching TikTok analytics off drops them from
+        # the authorize URL. TikTok offers no way to read a grant back
+        # (``get_granted_scopes`` is ``None``), so a connection made before
+        # these were requested is never flagged as missing scopes; the channel
+        # sync falls back to the fields its grant allows instead.
+        return ["video.list", *TIKTOK_PROFILE_SCOPES]
 
     @property
     def rate_limits(self) -> RateLimitConfig:
@@ -685,3 +691,94 @@ class TikTokProvider(SocialProvider):
         except Exception:
             logger.exception("Failed to revoke TikTok token")
             return False
+
+    # ------------------------------------------------------------------
+    # Channel insights (``apps.analytics.channel_sync``)
+    #
+    # Returns data in the ``apps.analytics.channel_insights`` contract shape.
+    # ------------------------------------------------------------------
+
+    def get_channel_profile_extras(self, access_token: str) -> dict:
+        """Bio, verification, profile link and lifetime counts from ``/v2/user/info/``.
+
+        Asks for every field first. A grant made before ``user.info.profile``
+        / ``user.info.stats`` were requested is refused with a scope error;
+        then each scope's fields are asked for on their own (one may have been
+        granted without the other) and, failing both, the basic fields only.
+        ``follower_count`` rides along for the sync, which snapshots it daily.
+        """
+        try:
+            return tiktok_profile_extras(self._fetch_user_info(access_token, TIKTOK_ALL_USER_FIELDS))
+        except APIError as exc:
+            if not is_tiktok_scope_error(exc):
+                raise
+            logger.info("TikTok grant lacks profile/stats scopes; reading the fields it allows")
+        user: dict = {}
+        for fields in (TIKTOK_PROFILE_FIELDS, TIKTOK_STATS_FIELDS):
+            try:
+                user.update(self._fetch_user_info(access_token, TIKTOK_BASIC_USER_FIELDS + fields))
+            except APIError as exc:
+                if not is_tiktok_scope_error(exc):
+                    raise
+        if not user:
+            user = self._fetch_user_info(access_token, TIKTOK_BASIC_USER_FIELDS)
+        return tiktok_profile_extras(user)
+
+    def _fetch_user_info(self, access_token: str, fields: tuple[str, ...]) -> dict:
+        body = self._request(
+            "GET",
+            f"{API_BASE}/user/info/",
+            access_token=access_token,
+            params={"fields": ",".join(fields)},
+        ).json()
+        error = body.get("error") or {}
+        if error.get("code") not in (None, "", "ok"):
+            # TikTok sometimes reports a refusal in a 200 body.
+            raise APIError(
+                f"TikTok user info error: {error.get('code')}: {error.get('message', '')}",
+                platform=self.platform_name,
+                raw_response=body,
+            )
+        return (body.get("data") or {}).get("user") or {}
+
+
+TIKTOK_PROFILE_SCOPES = ("user.info.profile", "user.info.stats")
+TIKTOK_BASIC_USER_FIELDS: tuple[str, ...] = ("open_id", "avatar_url", "display_name")
+# https://developers.tiktok.com/doc/tiktok-api-v2-get-user-info
+TIKTOK_PROFILE_FIELDS: tuple[str, ...] = ("username", "bio_description", "is_verified", "profile_deep_link")
+TIKTOK_STATS_FIELDS: tuple[str, ...] = ("follower_count", "following_count", "likes_count", "video_count")
+TIKTOK_ALL_USER_FIELDS = TIKTOK_BASIC_USER_FIELDS + TIKTOK_PROFILE_FIELDS + TIKTOK_STATS_FIELDS
+TIKTOK_SCOPE_ERROR_CODES = frozenset({"scope_not_authorized", "scope_permission_missed"})
+
+
+def is_tiktok_scope_error(exc: APIError) -> bool:
+    """Whether TikTok refused because the grant lacks a scope for a field."""
+    raw = exc.raw_response if isinstance(exc.raw_response, dict) else {}
+    code = str((raw.get("error") or {}).get("code") or "")
+    return code in TIKTOK_SCOPE_ERROR_CODES or "scope" in str(exc).lower()
+
+
+def tiktok_profile_extras(user: dict) -> dict:
+    """Map a ``/v2/user/info/`` user to ``profile_extras`` (+ ``follower_count``)."""
+    out: dict = {}
+    if user.get("bio_description"):
+        out["bio"] = user["bio_description"]
+    if "is_verified" in user:
+        out["verified"] = bool(user["is_verified"])
+    username = user.get("username") or ""
+    if username:
+        out["profile_url"] = f"https://www.tiktok.com/@{username}"
+    elif user.get("profile_deep_link"):
+        out["profile_url"] = user["profile_deep_link"]
+    for src, key in (
+        ("following_count", "following_count"),
+        ("likes_count", "likes_count"),
+        ("video_count", "video_count"),
+        ("follower_count", "follower_count"),
+    ):
+        if user.get(src) is not None:
+            try:
+                out[key] = int(user[src])
+            except (TypeError, ValueError):
+                continue
+    return out

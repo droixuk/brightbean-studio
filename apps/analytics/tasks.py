@@ -1654,3 +1654,73 @@ def sync_all_account_analytics() -> None:
         blocked,
         " (run truncated)" if truncated else "",
     )
+
+
+# ---------------------------------------------------------------------------
+# Channel insights (``apps.analytics.channel_sync``)
+# ---------------------------------------------------------------------------
+
+CHANNEL_INSIGHTS_INTERVAL_SECONDS = 24 * 3600
+# Seconds between consecutive accounts' jobs in the daily fan-out, so a pass
+# over many channels is spread out instead of bursting one platform's API.
+CHANNEL_INSIGHTS_STAGGER_SECONDS = 30
+
+
+def channel_insight_accounts(platform: str | None = None):
+    """Connected accounts the channel-insights sync covers.
+
+    Same gate as the analytics sync (a platform switched off in
+    ``AnalyticsPlatformConfig`` is skipped), limited to the platforms
+    ``channel_sync`` knows how to read.
+    """
+    from apps.social_accounts.models import AnalyticsPlatformConfig, SocialAccount
+
+    from . import services
+    from .channel_sync import SUPPORTED_PLATFORMS
+
+    enabled = AnalyticsPlatformConfig.enabled_platforms()
+    platforms = [
+        p
+        for p in SUPPORTED_PLATFORMS
+        if services.analytics_availability(p, enabled) is None and (platform is None or p == platform)
+    ]
+    return SocialAccount.objects.filter(
+        connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+        platform__in=platforms,
+    ).order_by("platform", "created_at")
+
+
+@background(schedule=0, remove_existing_tasks=True)
+def sync_account_channel_insights(account_id: str) -> None:
+    """Fetch one account's channel insights (daily fan-out and right after connect)."""
+    from apps.social_accounts.models import SocialAccount
+
+    from .channel_sync import sync_channel_insights
+
+    account = channel_insight_accounts().filter(id=account_id).first()
+    if account is None:
+        if not SocialAccount.objects.filter(id=account_id).exists():
+            logger.debug("channel insights: account %s is gone", account_id)
+        return
+    results = sync_channel_insights(account)
+    failed = {kind: outcome for kind, outcome in results.items() if outcome not in ("ok", "skipped")}
+    logger.info(
+        "channel insights: %s (%s) — %s ok, %s failed",
+        account.pk,
+        account.platform,
+        sum(1 for outcome in results.values() if outcome == "ok"),
+        len(failed),
+    )
+
+
+@background(schedule=0)
+def sync_all_channel_insights() -> None:
+    """Daily cron: queue one staggered job per connected account."""
+    ids = [str(pk) for pk in channel_insight_accounts().values_list("id", flat=True)]
+    for index, account_id in enumerate(ids):
+        sync_account_channel_insights(
+            account_id,
+            schedule=index * CHANNEL_INSIGHTS_STAGGER_SECONDS,
+            remove_existing_tasks=True,
+        )
+    logger.info("channel insights: queued %s account(s)", len(ids))

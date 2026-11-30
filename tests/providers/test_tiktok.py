@@ -29,12 +29,14 @@ class TestGetAuthUrl:
     def test_provider_declares_pkce(self):
         assert TikTokProvider({"client_key": "k", "client_secret": "s"}).uses_pkce is True
 
-    def test_scopes_are_publish_plus_video_analytics_only(self):
+    def test_scopes_are_publish_plus_analytics_only(self):
         provider = TikTokProvider({"client_key": "k", "client_secret": "s"})
         url = provider.get_auth_url("https://app.example/cb", "state-123")
 
         query = parse_qs(urlsplit(url).query)
-        assert query["scope"] == ["user.info.basic,video.publish,video.upload,video.list"]
+        assert query["scope"] == [
+            "user.info.basic,video.publish,video.upload,video.list,user.info.profile,user.info.stats"
+        ]
 
     def test_includes_pkce_challenge_when_verifier_given(self):
         provider = TikTokProvider({"client_key": "k", "client_secret": "s"})
