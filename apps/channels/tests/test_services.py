@@ -32,7 +32,22 @@ class TestAlerts:
         assert keys == ["reconnect"]
 
     def test_token_expiring(self, make_account):
+        # No refresh token: nothing will renew it, so the user must reconnect.
         acct = make_account(token_expires_at=timezone.now() + timedelta(days=2))
+        assert "token_expiring" in _keys(services.channel_alerts(acct, counts={}, scheduled_next_week=1))
+
+    def test_short_lived_token_with_refresh_token_is_fine(self, make_account):
+        # Google access tokens last an hour and are refreshed automatically
+        # (seen live: a freshly connected Google listing showed this alert).
+        acct = make_account(
+            platform="google_business",
+            token_expires_at=timezone.now() + timedelta(minutes=50),
+            oauth_refresh_token="refresh",
+        )
+        assert "token_expiring" not in _keys(services.channel_alerts(acct, counts={}, scheduled_next_week=1))
+
+    def test_failed_refresh_still_warns(self, make_account):
+        acct = make_account(connection_status="token_expiring", oauth_refresh_token="refresh")
         assert "token_expiring" in _keys(services.channel_alerts(acct, counts={}, scheduled_next_week=1))
 
     def test_paused_failed_and_approval(self, make_account):

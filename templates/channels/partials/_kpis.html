@@ -3,6 +3,15 @@ KPI cards, lazy-loaded into the Overview strip (no wrapper: the cards sit in
 the parent grid). Context: account, kpi (services.kpi_cards).
 {% endcomment %}
 {% load analytics_extras %}
+{% if kpi.rating %}
+<div class="rounded-xl border border-stone-200 bg-white p-4 flex flex-col justify-between gap-2" data-kpi="rating">
+    <div class="text-xs font-semibold text-stone-500">Rating</div>
+    <div class="flex items-end justify-between gap-2">
+        <span class="text-2xl font-bold tracking-tight text-stone-900 leading-none">{% if kpi.rating.value %}★ {{ kpi.rating.value|floatformat:1 }}{% else %}—{% endif %}</span>
+    </div>
+    <div class="text-[11px] text-stone-400">{% if kpi.rating.count %}{{ kpi.rating.count }} review{{ kpi.rating.count|pluralize }} on Google{% else %}No reviews yet{% endif %}</div>
+</div>
+{% else %}
 <div class="rounded-xl border border-stone-200 bg-white p-4 flex flex-col justify-between gap-2" data-kpi="followers">
     <div class="text-xs font-semibold text-stone-500">{% if account.platform == "youtube" %}Subscribers{% else %}Followers{% endif %}</div>
     <div class="flex items-end justify-between gap-2">
@@ -13,6 +22,7 @@ the parent grid). Context: account, kpi (services.kpi_cards).
     </div>
     <div class="text-[11px] text-stone-400">{% if kpi.growth and kpi.growth.available %}Last 28 days{% else %}Current total{% endif %}</div>
 </div>
+{% endif %}
 {% for card in kpi.cards %}
 <div class="rounded-xl border border-stone-200 bg-white p-4 flex flex-col justify-between gap-2" data-kpi="{{ card.metric }}">
     <div class="text-xs font-semibold text-stone-500">{{ card.label }}</div>

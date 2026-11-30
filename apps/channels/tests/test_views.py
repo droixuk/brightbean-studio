@@ -89,6 +89,16 @@ class TestSectionGating:
         assert response.status_code == 200
         assert "1.2k" in response.content.decode()
 
+    def test_kpis_show_rating_not_followers_for_google_business(self, client, member, make_account, action_url):
+        from apps.analytics.channel_insights import save_insight
+
+        acct = make_account(platform="google_business", account_platform_id="locations/1")
+        save_insight(acct, "profile_extras", {"rating": 4.7, "review_count": 249})
+        client.force_login(member("viewer"))
+        body = client.get(action_url("kpis", acct)).content.decode()
+        assert "★ 4.7" in body and "249 reviews on Google" in body
+        assert 'data-kpi="followers"' not in body
+
     @pytest.mark.parametrize("role", ["viewer", "client", "editor"])
     def test_non_managers_cannot_post(self, client, member, account, action_url, role):
         client.force_login(member(role))

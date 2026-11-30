@@ -144,7 +144,13 @@ def channel_alerts(account: SocialAccount, *, counts: dict[str, int], scheduled_
                 else "Reconnect this channel to keep publishing.",
             }
         )
-    elif account.connection_status == SocialAccount.ConnectionStatus.TOKEN_EXPIRING or account.is_token_expiring_soon:
+    elif account.connection_status == SocialAccount.ConnectionStatus.TOKEN_EXPIRING or (
+        # A short-lived access token is not a problem when there is a refresh
+        # token: Google's lasts an hour and TikTok's a day, and both are renewed
+        # automatically. The health check sets TOKEN_EXPIRING when a refresh
+        # actually fails; otherwise only warn when nothing can renew it.
+        account.is_token_expiring_soon and not account.oauth_refresh_token
+    ):
         alerts.append(
             {
                 "level": "warning",
@@ -455,7 +461,20 @@ def kpi_cards(account: SocialAccount, days: int = 28) -> dict[str, Any]:
     """Followers (with growth when snapshots allow) and up to two primary metrics."""
     from apps.analytics import services as analytics
 
-    out: dict[str, Any] = {"followers": account.follower_count, "growth": None, "cards": [], "unavailable": ""}
+    out: dict[str, Any] = {
+        "followers": account.follower_count,
+        "growth": None,
+        "cards": [],
+        "unavailable": "",
+        "rating": None,
+    }
+    if account.platform == "google_business":
+        # Business listings have no followers; the star rating is their
+        # equivalent headline number (from the channel-insights sync).
+        from apps.analytics.channel_insights import get_insight
+
+        extras = get_insight(account, "profile_extras")
+        out["rating"] = {"value": extras.get("rating"), "count": extras.get("review_count")}
     verdict = analytics.analytics_availability(account.platform)
     if verdict is not None:
         out["unavailable"] = verdict.message
