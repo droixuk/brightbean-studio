@@ -257,6 +257,7 @@ def analytics_account(request: HttpRequest, workspace_id, account_id) -> HttpRes
             "chart_series_json": json.dumps([None if v is None else round(v, 4) for v in chart["derived"].series]),
             "chart_labels_json": json.dumps(chart["labels"]),
             "table": table,
+            "search_terms": services.top_search_terms(account),
         }
     )
 

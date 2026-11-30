@@ -59,6 +59,30 @@ class YouTubePeriodReport(models.Model):
         ]
 
 
+class GBPSearchKeywordsReport(models.Model):
+    """Google Business Profile search terms for one calendar month.
+
+    ``keywords`` is the Performance API's top terms, biggest first, as
+    ``[{"keyword", "value", "threshold"}]``: ``value`` is an exact count, or
+    ``None`` with ``threshold`` set when Google only says "fewer than N". An
+    empty list means Google had not published that month yet when we asked.
+    """
+
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount", on_delete=models.CASCADE, related_name="gbp_search_keyword_reports"
+    )
+    month = models.DateField(help_text="First day of the month the terms cover.")
+    keywords = models.JSONField(default=list, blank=True)
+    captured_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "analytics_gbp_search_keywords_report"
+        constraints = [models.UniqueConstraint(fields=["social_account", "month"], name="gbp_keywords_month_unique")]
+
+    def __str__(self) -> str:
+        return f"{self.social_account_id} · {self.month:%Y-%m} · {len(self.keywords)} terms"
+
+
 class PostInsightsSnapshot(models.Model):
     """One row per (platform_post, metric, day) — daily history per post.
 

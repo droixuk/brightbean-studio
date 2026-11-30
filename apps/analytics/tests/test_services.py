@@ -299,13 +299,19 @@ def test_engagement_formula_is_none_when_there_is_nothing_to_divide_by():
 
 
 def test_engagement_formula_with_a_single_part_has_no_parentheses():
+    from unittest.mock import patch
+
+    from apps.analytics.metrics import PLATFORM_METRICS
     from apps.analytics.services import engagement_card
 
-    card = engagement_card(
-        SocialAccount(platform="google_business"),
-        1,
-        bundle=_bundle({"impressions": [100.0], "clicks": [5.0]}),
-    )
+    # No shipped platform has exactly one engagement part any more (Google
+    # Business moved to account-level Performance API metrics), so use a stub.
+    with patch.dict(PLATFORM_METRICS, {"single_part_stub": ["impressions", "clicks"]}):
+        card = engagement_card(
+            SocialAccount(platform="single_part_stub"),
+            1,
+            bundle=_bundle({"impressions": [100.0], "clicks": [5.0]}),
+        )
 
     assert card["formula"] == "Link clicks ÷ Impressions"
 

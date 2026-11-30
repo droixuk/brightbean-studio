@@ -53,6 +53,10 @@
             {% include "analytics/_hero_chart.html" %}
         </div>
 
+        {% if active_account.platform == "google_business" %}
+            {% include "analytics/_gbp_search_terms.html" %}
+        {% endif %}
+
         {# All posts table #}
         <div class="a-card">
             <div style="padding: 16px 20px; border-bottom: 1px solid var(--neutral-100);">

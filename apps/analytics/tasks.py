@@ -652,6 +652,9 @@ def _sync_account_metrics(
             logger.warning("YouTube channel report failed for %s (%s)", account.pk, type(exc).__name__)
         _sync_youtube_post_analytics(account, provider, access_token, on_date, deadline=deadline)
         return
+    if account.platform == "google_business":
+        _sync_google_business_insights(account, provider, access_token, on_date, force=force_today)
+        return
     tz = timezone.get_current_timezone()
     # Providers whose stats endpoint returns only lifetime totals (TikTok)
     # must NOT have those totals written into past dates as if they were
@@ -712,6 +715,32 @@ def _sync_account_metrics(
 
     if account.platform == "youtube":
         _sync_youtube_post_analytics(account, provider, access_token, on_date, deadline=deadline)
+
+
+def _sync_google_business_insights(account, provider, access_token: str, on_date: dt_date, *, force: bool) -> None:
+    """Daily Performance API metrics, then the monthly search terms.
+
+    Each half fails on its own: a keywords error must not throw away a daily
+    series that was already written, and vice versa. Quota and token verdicts
+    are account-wide and go up to ``_sync_one_account``, like every platform.
+    An API that is not enabled or approved for the Cloud project (Business
+    Profile APIs start at a quota of 0) is not a scope problem, so it is
+    logged without flagging the account for a reconnect that cannot help.
+    """
+    from . import gbp_insights
+
+    for label, step in (
+        ("daily metrics", gbp_insights.sync_daily_metrics),
+        ("search keywords", gbp_insights.sync_search_keywords),
+    ):
+        try:
+            step(account, provider, access_token, on_date, force=force)
+        except (QuotaExceededError, TokenExpiredError):
+            raise
+        except Exception as exc:
+            if not gbp_insights.is_project_level_error(exc):
+                _record_analytics_error(account, exc, provider)
+            logger.warning("Google Business %s failed for %s: %s", label, account.pk, exc)
 
 
 def _sync_youtube_post_analytics(
@@ -1403,6 +1432,12 @@ def _sync_one_account(account, on_date, now, *, cache, force_today=False, deadli
                     end_date=report_end,
                     captured_at__gte=now - timedelta(hours=24),
                 ).exists()
+            elif account.platform == "google_business":
+                # Google's data lags a few days, so there is never a row for
+                # today; "fresh" means the daily window was refreshed recently.
+                from .gbp_insights import daily_is_fresh
+
+                has_today_rows = daily_is_fresh(account, now)
             if not account.analytics_needs_reconnect and (
                 force_today or not has_today_rows or _needs_empty_follower_count_refresh(account)
             ):

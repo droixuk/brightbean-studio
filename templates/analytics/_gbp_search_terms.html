@@ -1,0 +1,28 @@
+{# Google Business Profile: the latest month's top search terms (Performance API). #}
+<div class="a-card" id="analytics-search-terms">
+    <div style="padding: 16px 20px; border-bottom: 1px solid var(--neutral-100); display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+        <h3 style="font-size: 0.9375rem; font-weight: 600; color: var(--text-primary);">Top search terms (monthly)</h3>
+        {% if search_terms %}<span style="font-size: 0.75rem; color: var(--text-tertiary);">{{ search_terms.month|date:"F Y" }}</span>{% endif %}
+    </div>
+    {% if search_terms and search_terms.rows %}
+        <table class="a-table">
+            <thead>
+                <tr>
+                    <th class="first" style="cursor: default;">Search term</th>
+                    <th style="cursor: default;">Searches</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for row in search_terms.rows %}
+                    <tr style="cursor: default;">
+                        <td class="first">{{ row.keyword }}</td>
+                        <td>{{ row.display }}</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <p class="a-calc-note" style="padding: 10px 20px 14px;">Searches on Google Search and Maps that showed this profile, as reported by Google. "&lt;N" means fewer than N.</p>
+    {% else %}
+        <p style="padding: 16px 20px; font-size: 0.8125rem; color: var(--text-secondary);">Google publishes search terms once a month, a few days after it ends. They will appear here after the next sync.</p>
+    {% endif %}
+</div>
