@@ -58,6 +58,25 @@ every part, captions.list). Context: ``live`` (apps.publisher.youtube_readback.p
         <div><dt class="inline text-stone-400">Favourites</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ live.statistics.favorites|yt_number }}</dd></div>
     </dl>
     {% endif %}
+    {% endwith %}
+    {% endif %}
+
+    {% if reach %}
+    <div class="text-xs" data-yt-reach-summary data-yt-reach-state="{{ reach.state }}">
+        {% if reach.state == "ready" %}
+        <dl class="flex flex-wrap gap-x-5 gap-y-1">
+            <div><dt class="inline text-stone-400">Impressions</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ reach.impressions|yt_number }}</dd></div>
+            <div><dt class="inline text-stone-400">Impressions CTR</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ reach.impressions_ctr|yt_ratio_percent }}</dd></div>
+        </dl>
+        <p class="text-[11px] text-stone-400 mt-0.5">{{ reach.first_date|date:"j M" }} – {{ reach.last_date|date:"j M Y" }}{% if reach.data_through %}, reported through {{ reach.data_through|date:"j M" }}{% endif %}. YouTube publishes impressions a day or two after each day (Pacific time); daily and by traffic source in Analytics.</p>
+        {% else %}
+        <p class="text-[11px] text-stone-500"><span class="font-semibold">Impressions and CTR:</span> {{ reach.message }}{% if reach.state == "waiting" and not reach.overdue and reach.expected_by %} (due within {{ reach.expected_by|timeuntil }}){% endif %}</p>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% if live %}
+    {% with p=live.processing st=live.status c=live.content %}
 
     {% if live.errors or live.warnings or live.hints or live.editor_suggestions or live.tag_suggestions %}
     <div class="space-y-1.5" data-yt-suggestions>

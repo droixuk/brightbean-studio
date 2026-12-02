@@ -276,10 +276,17 @@ DETAIL_LABELS = {"YT_SEARCH": "YouTube search terms", "RELATED_VIDEO": "Suggeste
 
 
 def drawer_context(pp) -> dict:
-    """``youtube_report`` for ``analytics/_post_detail.html``: empty when there is nothing to show."""
+    """``youtube_report`` for ``analytics/_post_detail.html``.
+
+    ``reach`` (impressions and CTR, from the Reporting API) is there whether or
+    not the Analytics report has been read yet.
+    """
+    from .youtube_reach import drawer_reach
+
+    reach = drawer_reach(pp) if pp.platform_post_id else None
     report = report_of(pp)
     if report is None:
-        return {"exists": False, "eligible": eligible(pp)}
+        return {"exists": False, "eligible": eligible(pp), "reach": reach}
     data = report.data or {}
     totals = {**(data.get("totals") or {}), **(data.get("engagement") or {})}
     engagement = data.get("engagement") or {}
@@ -287,6 +294,7 @@ def drawer_context(pp) -> dict:
     return {
         "exists": True,
         "eligible": eligible(pp),
+        "reach": reach,
         "report": report,
         "captured_at": report.captured_at,
         "error": report.error,

@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import csv
+import gzip
 import html
+import io
+import itertools
 import logging
 import os
 import re
-from collections.abc import Callable, Mapping
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import IO
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -46,6 +52,15 @@ REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 API_BASE = "https://www.googleapis.com/youtube/v3"
 UPLOAD_BASE = "https://www.googleapis.com/upload/youtube/v3"
 ANALYTICS_BASE = "https://youtubeanalytics.googleapis.com/v2"
+# The bulk Reporting API (DROIX): reporting jobs, their daily report files and
+# the file downloads (``downloadUrl`` lives under ``/v1/media/``).
+REPORTING_BASE = "https://youtubereporting.googleapis.com/v1"
+_REPORTING_HOST = urlsplit(REPORTING_BASE).hostname
+# A safety bound on any paged Reporting list; a channel has a handful of jobs
+# and at most ~60 days of reports per job.
+_REPORTING_MAX_PAGES = 50
+# A combined report for a busy channel is a few MB; allow a slow link.
+_REPORT_DOWNLOAD_TIMEOUT = 120.0
 
 # ``videos.insert``: both the resumable-session POST and the PUT that carries
 # the bytes, whose Location URL keeps this path and adds an ``upload_id``.
@@ -349,10 +364,14 @@ def _quota_scope_for(url: str) -> str:
     Analytics sync because the Data API ran dry, or the inbox, analytics and
     health checks for the rest of the day because 100 uploads went out.
 
-    ``search.list`` has its own bucket too, but nothing here calls it.
+    ``search.list`` has its own bucket too, but nothing here calls it. The
+    Reporting API (DROIX) is a separate API with its own per-project limits, so
+    its refusals are filed under "reporting" and stop nothing else.
     """
     if url.startswith(ANALYTICS_BASE):
         return "analytics"
+    if url.startswith(REPORTING_BASE):
+        return "reporting"
     if urlsplit(url).path.rstrip("/") == _VIDEOS_INSERT_PATH:
         return "upload"
     return "data"
@@ -2025,6 +2044,97 @@ class YouTubeProvider(SocialProvider):
         return out
 
     # ------------------------------------------------------------------
+    # Reporting API (DROIX): bulk daily reports — impressions and CTR
+    # ------------------------------------------------------------------
+    #
+    # https://developers.google.com/youtube/reporting/v1/reports
+    # A *job* asks YouTube to generate one report type for the channel every
+    # day; each *report* is one Pacific day's CSV, downloadable for 60 days.
+    # Scope: ``yt-analytics.readonly`` (already requested with analytics on).
+    # Its quota is the Reporting API's own, filed under "reporting".
+
+    def _reporting_pages(self, access_token: str, url: str, key: str, params: dict | None = None) -> list[dict]:
+        """Every item of a paged Reporting API list (``nextPageToken``)."""
+        params = dict(params or {})
+        items: list[dict] = []
+        for _ in range(_REPORTING_MAX_PAGES):
+            body = self._safe_json(self._request("GET", url, access_token=access_token, params=params or None))
+            items.extend(item for item in body.get(key) or [] if isinstance(item, dict))
+            token = body.get("nextPageToken")
+            if not token:
+                return items
+            params["pageToken"] = token
+        logger.warning("YouTube Reporting: %s stopped after %d pages", url, _REPORTING_MAX_PAGES)
+        return items
+
+    def list_report_types(self, access_token: str, *, include_system_managed: bool = False) -> list[dict]:
+        """``reportTypes.list``: ``[{"id", "name", "deprecateTime"?, "systemManaged"?}]``."""
+        params = {"includeSystemManaged": "true"} if include_system_managed else None
+        return self._reporting_pages(access_token, f"{REPORTING_BASE}/reportTypes", "reportTypes", params)
+
+    def list_reporting_jobs(self, access_token: str, *, include_system_managed: bool = False) -> list[dict]:
+        """``jobs.list``: the channel's reporting jobs, ``[{"id", "reportTypeId", "name", "createTime", ...}]``."""
+        params = {"includeSystemManaged": "true"} if include_system_managed else None
+        return self._reporting_pages(access_token, f"{REPORTING_BASE}/jobs", "jobs", params)
+
+    def create_reporting_job(self, access_token: str, report_type_id: str, name: str) -> dict:
+        """``jobs.create``. YouTube answers 409 when the channel already has a job for the type."""
+        response = self._request(
+            "POST",
+            f"{REPORTING_BASE}/jobs",
+            access_token=access_token,
+            json={"reportTypeId": report_type_id, "name": name[:100]},
+        )
+        return self._safe_json(response)
+
+    def list_reports(
+        self,
+        access_token: str,
+        job_id: str,
+        *,
+        created_after: datetime | None = None,
+        start_time_at_or_after: datetime | None = None,
+    ) -> list[dict]:
+        """``jobs.reports.list``: ``[{"id", "jobId", "startTime", "endTime", "createTime", "downloadUrl"}]``.
+
+        ``created_after`` is about when YouTube generated the report (so it
+        also returns backfills for old days); ``start_time_at_or_after`` is
+        about the data's day. 404 when the job no longer exists.
+        """
+        params = {}
+        if created_after is not None:
+            params["createdAfter"] = reporting_timestamp(created_after)
+        if start_time_at_or_after is not None:
+            params["startTimeAtOrAfter"] = reporting_timestamp(start_time_at_or_after)
+        return self._reporting_pages(access_token, f"{REPORTING_BASE}/jobs/{job_id}/reports", "reports", params)
+
+    @contextmanager
+    def open_report(
+        self, access_token: str, download_url: str, *, timeout: float = _REPORT_DOWNLOAD_TIMEOUT
+    ) -> Iterator[Iterator[dict[str, str]]]:
+        """Stream one report file (``media.download`` at its ``downloadUrl``) as CSV rows.
+
+        Yields an iterator of ``{column: value}`` dicts read straight off the
+        socket: gzip on the wire (``Accept-Encoding``) is undone by httpx, a
+        gzip *file* is undone here, and nothing holds the whole file. Columns
+        are found by the header row, as the docs ask (new ones may appear).
+        The bearer token only goes to the Reporting API's own host.
+        """
+        parts = urlsplit(download_url or "")
+        if parts.scheme != "https" or parts.hostname != _REPORTING_HOST:
+            raise APIError(f"Refusing to download a report from {parts.hostname or 'nowhere'}", platform="YouTube")
+        headers = {"Authorization": f"Bearer {access_token}", "Accept-Encoding": "gzip"}
+        # A redirect is followed; httpx drops the Authorization header when it leaves the host.
+        with (
+            httpx.Client(timeout=timeout, follow_redirects=True) as client,
+            client.stream("GET", download_url, headers=headers) as response,
+        ):
+            if response.status_code >= 400:
+                response.read()
+                raise self._error_for_response(response)
+            yield report_csv_rows(response.iter_bytes())
+
+    # ------------------------------------------------------------------
     # Token management
     # ------------------------------------------------------------------
 
@@ -2317,6 +2427,142 @@ OPERATING_SYSTEM_LABELS = {
     "TIZEN": "Tizen",
     "OTHER": "Other",
 }
+
+# ---------------------------------------------------------------------------
+# Reporting API (DROIX): bulk reach reports
+# ---------------------------------------------------------------------------
+
+# https://developers.google.com/youtube/reporting/v1/reports/channel_reports#reach-reports
+# Basic: date, channel_id, video_id → video_thumbnail_impressions,
+# video_thumbnail_impressions_ctr. Combined adds traffic_source_type,
+# traffic_source_detail, operating_system and device_type.
+REACH_BASIC_REPORT = "channel_reach_basic_a1"
+REACH_COMBINED_REPORT = "channel_reach_combined_a1"
+REACH_REPORT_TYPES = (REACH_BASIC_REPORT, REACH_COMBINED_REPORT)
+REACH_IMPRESSIONS_COLUMN = "video_thumbnail_impressions"
+REACH_CTR_COLUMN = "video_thumbnail_impressions_ctr"
+
+# Every report covers 12:00 AM to 11:59 PM Pacific *Standard* Time (UTC-8),
+# all year round, per the Reporting API docs.
+REPORTING_DAY_TZ = timezone(timedelta(hours=-8), "PST")
+
+# https://developers.google.com/youtube/reporting/v1/reports/dimensions
+REPORTING_TRAFFIC_SOURCE_LABELS = {
+    "0": "Direct or unknown",
+    "1": "YouTube advertising",
+    "3": "Browse features",
+    "4": "Channel pages",
+    "5": "YouTube search",
+    "7": "Suggested videos",
+    "8": "Other YouTube features",
+    "9": "External",
+    "11": "Cards and annotations",
+    "14": "Playlists",
+    "17": "Notifications",
+    "18": "Playlist pages",
+    "19": "Claimed content",
+    "20": "End screens",
+    "23": "Stories",
+    "24": "Shorts feed",
+    "25": "Product pages",
+    "26": "Hashtag pages",
+    "27": "Sound pages",
+    "28": "Live redirects",
+    "29": "Podcasts",
+    "30": "Remixes",
+    "31": "Vertical live feed",
+    "32": "Related video",
+}
+REPORTING_DEVICE_LABELS = {
+    "100": "Unknown",
+    "101": "Computer",
+    "102": "TV",
+    "103": "Game console",
+    "104": "Phone",
+    "105": "Tablet",
+}
+
+_FRACTION_RE = re.compile(r"\.(\d+)")
+
+
+def reporting_timestamp(value: datetime) -> str:
+    """RFC 3339 UTC with microseconds, as the Reporting API writes and reads them."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def parse_reporting_timestamp(value) -> datetime | None:
+    """``2015-10-02T15:01:23.045678Z`` (or nanoseconds) → aware UTC datetime; None when unparseable."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    text = _FRACTION_RE.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), text, count=1)
+    if text.endswith(("Z", "z")):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+
+def reporting_day(moment: datetime) -> date:
+    """The report day (UTC-8, as the Reporting API defines it) that ``moment`` falls in."""
+    return moment.astimezone(REPORTING_DAY_TZ).date()
+
+
+def parse_report_date(value) -> date | None:
+    """A CSV ``date`` cell: ``20261130`` (the Reporting API's format) or ``2026-11-30``."""
+    text = str(value or "").strip()
+    try:
+        if len(text) == 8 and text.isdigit():
+            return date(int(text[:4]), int(text[4:6]), int(text[6:]))
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+class _ChunkReader(io.RawIOBase):
+    """A read-only file over an iterator of byte chunks (an HTTP body)."""
+
+    def __init__(self, chunks: Iterable[bytes]):
+        self._chunks = iter(chunks)
+        self._pending = b""
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer) -> int:
+        while not self._pending:
+            try:
+                self._pending = next(self._chunks)
+            except StopIteration:
+                return 0
+        size = min(len(buffer), len(self._pending))
+        buffer[:size] = self._pending[:size]
+        self._pending = self._pending[size:]
+        return size
+
+
+def report_csv_rows(chunks: Iterable[bytes]) -> Iterator[dict[str, str]]:
+    """CSV rows (by header name) from a report body, gzip-compressed or not, read incrementally.
+
+    Memory stays at a read buffer or two (gzip reads 128 KB of compressed data
+    at a time) whatever the file's size.
+    """
+    source = iter(chunks)
+    head = b""
+    for chunk in source:
+        head += chunk
+        if len(head) >= 2:
+            break
+    stream: IO[bytes] = io.BufferedReader(_ChunkReader(itertools.chain([head], source)))
+    if head[:2] == b"\x1f\x8b":
+        stream = gzip.GzipFile(fileobj=stream, mode="rb")
+    text = io.TextIOWrapper(stream, encoding="utf-8-sig", newline="")
+    yield from csv.DictReader(text)
+
 
 # Human text for the codes in the status / processingDetails / suggestions
 # parts (videos resource reference).

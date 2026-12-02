@@ -1,0 +1,84 @@
+{% load analytics_extras youtube_video_tags %}
+{% comment %}
+Impressions and impressions CTR in the post drawer (DROIX), from YouTube's bulk
+Reporting API. Context: ``reach`` (apps.analytics.youtube_reach.drawer_reach).
+{% endcomment %}
+<div data-yt-reach data-yt-reach-state="{{ reach.state }}" style="margin-bottom: 16px;">
+    {% if reach.state == "ready" %}
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+            <div style="padding: 10px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: #fff;">
+                <div style="font-size: 0.65rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Impressions</div>
+                <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-primary);" class="tabular-nums" data-yt-impressions>{{ reach.impressions|yt_number }}</div>
+            </div>
+            <div style="padding: 10px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: #fff;">
+                <div style="font-size: 0.65rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Impressions click-through rate</div>
+                <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-primary);" class="tabular-nums" data-yt-ctr>{{ reach.impressions_ctr|yt_ratio_percent }}</div>
+            </div>
+        </div>
+        <div style="font-size: 0.65rem; color: var(--text-tertiary); margin-top: 4px;">{{ reach.first_date|date:"j M Y" }} – {{ reach.last_date|date:"j M Y" }}{% if reach.data_through %} · YouTube has reported through {{ reach.data_through|date:"j M Y" }}{% endif %}</div>
+
+        {% if reach.daily_impressions|length > 1 %}
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px;" data-yt-reach-daily>
+            <div>
+                <div style="display: flex; justify-content: space-between; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">
+                    <span>Daily impressions</span><span class="tabular-nums" style="color: var(--text-tertiary); font-weight: 500;">peak {{ reach.daily_peak|yt_number }}</span>
+                </div>
+                {% sparkline reach.daily_impressions "var(--primary)" 200 40 %}
+            </div>
+            <div>
+                <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Daily CTR</div>
+                {% sparkline reach.daily_ctr_percent "#0284c7" 200 40 %}
+            </div>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 0.65rem; color: var(--text-tertiary);"><span>{{ reach.daily_first|date:"Y-m-d" }}</span><span>{{ reach.daily_last|date:"Y-m-d" }}</span></div>
+        {% endif %}
+
+        {% if reach.traffic_sources or reach.devices %}
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px;">
+            {% if reach.traffic_sources %}
+            <div data-yt-reach-sources>
+                <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Impressions by traffic source</div>
+                <ul class="space-y-1">
+                    {% for row in reach.traffic_sources|slice:":8" %}
+                    <li style="font-size: 0.75rem;">
+                        <div style="display: flex; justify-content: space-between; gap: 8px;">
+                            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary);">{{ row.label }}</span>
+                            <span class="tabular-nums" style="color: var(--text-tertiary); white-space: nowrap;">{{ row.impressions|yt_number }} · CTR {{ row.impressions_ctr|yt_ratio_percent }}</span>
+                        </div>
+                        <div style="height: 4px; border-radius: 9999px; background: var(--neutral-100, #F5F5F4); overflow: hidden;"><div style="height: 100%; width: {{ row.share|floatformat:0 }}%; background: var(--primary);"></div></div>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+            {% if reach.devices %}
+            <div data-yt-reach-devices>
+                <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Impressions by device</div>
+                <ul class="space-y-1">
+                    {% for row in reach.devices %}
+                    <li style="font-size: 0.75rem;">
+                        <div style="display: flex; justify-content: space-between; gap: 8px;">
+                            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary);">{{ row.label }}</span>
+                            <span class="tabular-nums" style="color: var(--text-tertiary); white-space: nowrap;">{{ row.impressions|yt_number }} · CTR {{ row.impressions_ctr|yt_ratio_percent }}</span>
+                        </div>
+                        <div style="height: 4px; border-radius: 9999px; background: var(--neutral-100, #F5F5F4); overflow: hidden;"><div style="height: 100%; width: {{ row.share|floatformat:0 }}%; background: var(--primary);"></div></div>
+                    </li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+        {% if reach.message %}<p style="margin-top: 8px; font-size: 0.6875rem; color: #b45309;">{{ reach.message }}</p>{% endif %}
+    {% else %}
+        <div style="padding: 10px 12px; border-radius: var(--radius-lg); border: 1px dashed var(--border); background: #fff;">
+            <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary);">Impressions and click-through rate</div>
+            <p style="font-size: 0.75rem; color: var(--text-tertiary); margin-top: 2px;" data-yt-reach-message>{{ reach.message }}</p>
+            {% if reach.state == "waiting" and reach.expected_by %}
+            <p style="font-size: 0.6875rem; color: var(--text-tertiary); margin-top: 2px;" data-yt-reach-wait>Reporting job set up {{ reach.waiting_since|timesince }} ago{% if not reach.overdue %} · first report due within {{ reach.expected_by|timeuntil }}{% endif %}.</p>
+            {% endif %}
+        </div>
+    {% endif %}
+    {% if reach.error and reach.state == "ready" %}<p style="margin-top: 6px; font-size: 0.6875rem; color: #b45309;">Last Reporting API error: {{ reach.error }}</p>{% endif %}
+    <p style="margin-top: 6px; font-size: 0.6875rem; color: var(--text-tertiary);">{{ reach.latency_note }}</p>
+</div>

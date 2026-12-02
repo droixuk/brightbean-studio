@@ -381,8 +381,11 @@ register_tool(
             "Per-video YouTube Analytics for a published post: lifetime totals (views, watch time, average view "
             "duration and percentage, likes, dislikes, comments, shares, subscribers gained/lost), daily views, the "
             "audience retention curve, traffic sources and their detail (search terms, suggesting videos, external "
-            "sites), playback locations, devices, operating systems, top countries, age/gender and card metrics. "
-            "refresh=true fetches it now. Requires view_analytics. Impressions and CTR are not in this API."
+            "sites), playback locations, devices, operating systems, top countries, age/gender and card metrics; "
+            "plus reach: thumbnail impressions and impressions click-through rate (ratio 0-1), total and daily, by "
+            "traffic source and device, from YouTube's bulk Reporting API (daily files a day or two behind, read "
+            "every 6 hours; reach.state says when YouTube's first report is still pending). refresh=true fetches "
+            "the Analytics part now. Requires view_analytics."
         ),
         input_schema={
             "type": "object",

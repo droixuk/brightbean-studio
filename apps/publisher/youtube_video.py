@@ -888,7 +888,19 @@ def panel_context(pp) -> dict:
         "snapshot": snapshot,
         "live": panel_details(snapshot),
         "next_sync_in": _next_sync_in(snapshot),
+        # Impressions and CTR from the Reporting API (DROIX).
+        "reach": _reach_summary(pp) if vid and not is_deleted(pp) else None,
     }
+
+
+def _reach_summary(pp) -> dict | None:
+    from apps.analytics.youtube_reach import reach_context
+
+    try:
+        return reach_context(pp)
+    except Exception:
+        logger.exception("YouTube reach summary failed for PlatformPost %s", pp.pk)
+        return None
 
 
 def _next_sync_in(snapshot) -> str:
