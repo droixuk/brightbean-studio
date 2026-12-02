@@ -839,3 +839,71 @@ class TestQuotaUnitAccounting:
             provider.get_messages("tok")
 
         assert provider.last_call_quota_units == 1
+
+
+class TestPublishPostOptionalMetadata:
+    """videos.insert carries the optional YouTube settings only when they are set."""
+
+    def _publish(self, tmp_path, extra):
+        from providers.types import PostType, PublishContent
+
+        video = tmp_path / "v.mp4"
+        video.write_bytes(b"\x00" * 16)
+        init = MagicMock()
+        init.headers = {"Location": "https://upload.example/session"}
+        with patch.object(YouTubeProvider, "_request", side_effect=[init, _make_response({"id": "vid123"})]) as req:
+            result = YouTubeProvider().publish_post(
+                "token",
+                PublishContent(
+                    title="T",
+                    description="D",
+                    post_type=PostType.VIDEO,
+                    media_files=[str(video)],
+                    extra=extra,
+                ),
+            )
+        assert result.platform_post_id == "vid123"
+        init_call = req.call_args_list[0]
+        return init_call.kwargs["json"], init_call.kwargs["params"]["part"]
+
+    def test_defaults_unchanged_when_not_set(self, tmp_path):
+        metadata, part = self._publish(tmp_path, {})
+        assert part == "snippet,status"
+        assert "containsSyntheticMedia" not in metadata["status"]
+        assert "defaultLanguage" not in metadata["snippet"]
+        assert "defaultAudioLanguage" not in metadata["snippet"]
+        assert "localizations" not in metadata
+
+    def test_synthetic_media_and_languages(self, tmp_path):
+        metadata, part = self._publish(
+            tmp_path,
+            {"contains_synthetic_media": True, "default_language": "en-GB", "default_audio_language": "en-GB"},
+        )
+        assert metadata["status"]["containsSyntheticMedia"] is True
+        assert metadata["snippet"]["defaultLanguage"] == "en-GB"
+        assert metadata["snippet"]["defaultAudioLanguage"] == "en-GB"
+        assert part == "snippet,status"
+
+    def test_synthetic_media_false_is_sent(self, tmp_path):
+        metadata, _ = self._publish(tmp_path, {"contains_synthetic_media": False})
+        assert metadata["status"]["containsSyntheticMedia"] is False
+
+    def test_localizations_sent_with_default_language(self, tmp_path):
+        metadata, part = self._publish(
+            tmp_path,
+            {
+                "default_language": "en-GB",
+                "localizations": {
+                    "de": {"title": "Titel", "description": "Beschreibung"},
+                    "fr": {"title": "", "description": "skipped: no title"},
+                    "en-GB": {"title": "same as default, skipped", "description": ""},
+                },
+            },
+        )
+        assert part == "snippet,status,localizations"
+        assert metadata["localizations"] == {"de": {"title": "Titel", "description": "Beschreibung"}}
+
+    def test_localizations_dropped_without_default_language(self, tmp_path):
+        metadata, part = self._publish(tmp_path, {"localizations": {"de": {"title": "Titel", "description": "B"}}})
+        assert part == "snippet,status"
+        assert "localizations" not in metadata

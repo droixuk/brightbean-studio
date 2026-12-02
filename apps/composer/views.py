@@ -72,6 +72,16 @@ MAX_CSV_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB cap on CSV planner imports
 _QUEUE_FULL_MSG = "No open posting slot within the scheduling horizon — add posting slots or free one up."
 
 
+# YouTube platform_extra keys the composer form does not edit; kept on save.
+YOUTUBE_EXTRA_KEPT_ON_SAVE = (
+    "category_id",
+    "contains_synthetic_media",
+    "default_language",
+    "default_audio_language",
+    "localizations",
+)
+
+
 def _get_workspace(request, workspace_id):
     """Resolve workspace and enforce membership check."""
     workspace = get_object_or_404(Workspace, id=workspace_id)
@@ -301,7 +311,11 @@ def _sync_platform_posts(request, post, workspace, initial_status=None):
             if privacy_status not in ("public", "unlisted", "private"):
                 privacy_status = "public"
             thumb_id = request.POST.get(f"yt_thumbnail_asset_id_{acc_id}", "").strip() or None
+            # Settings the form has no field for (set through the API or an
+            # admin) survive a save from the composer instead of being dropped.
+            kept = {k: v for k, v in (pp.platform_extra or {}).items() if k in YOUTUBE_EXTRA_KEPT_ON_SAVE}
             pp.platform_extra = {
+                **kept,
                 "privacy_status": privacy_status,
                 "self_declared_made_for_kids": request.POST.get(f"yt_made_for_kids_{acc_id}") == "true",
                 "tags": tags_list,

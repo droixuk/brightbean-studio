@@ -185,3 +185,35 @@ class YouTubePlatformTagsTests(TestCase):
         total = sum(len(t) for t in stored_tags) + max(0, len(stored_tags) - 1)
         self.assertLessEqual(total, MAX_YT_TAGS_TOTAL_CHARS)
         self.assertGreater(len(stored_tags), 0)
+
+    def test_resave_keeps_youtube_settings_the_form_does_not_edit(self):
+        """API/admin-set keys (AI disclosure, languages, localizations, category) survive a composer save."""
+        payload = {
+            "action": "save_draft",
+            "title": "YT post",
+            "caption": "body",
+            "tags": "",
+            "selected_accounts": str(self.youtube_account.id),
+            f"yt_tags_{self.youtube_account.id}": "one,two",
+        }
+        self.client.post(self.save_url, data=payload)
+        post = Post.objects.filter(workspace=self.workspace).order_by("-created_at").first()
+        platform_post = PlatformPost.objects.get(post=post, social_account=self.youtube_account)
+        extra_set_elsewhere = {
+            "category_id": "28",
+            "contains_synthetic_media": True,
+            "default_language": "en-GB",
+            "default_audio_language": "en-GB",
+            "localizations": {"de": {"title": "Titel", "description": "Beschreibung"}},
+        }
+        platform_post.platform_extra = {**platform_post.platform_extra, **extra_set_elsewhere, "stale": "dropped"}
+        platform_post.save(update_fields=["platform_extra"])
+
+        edit_url = reverse("composer:save_post_edit", kwargs={"workspace_id": self.workspace.id, "post_id": post.id})
+        response = self.client.post(edit_url, data={**payload, f"yt_tags_{self.youtube_account.id}": "three"})
+        self.assertIn(response.status_code, (200, 204, 302))
+        platform_post.refresh_from_db()
+        for key, value in extra_set_elsewhere.items():
+            self.assertEqual(platform_post.platform_extra.get(key), value)
+        self.assertEqual(platform_post.platform_extra.get("tags"), ["three"])
+        self.assertNotIn("stale", platform_post.platform_extra)
