@@ -1,0 +1,149 @@
+{% load youtube_video_tags %}
+{% comment %}
+"On YouTube now" (DROIX): the latest read-back of the video (videos.list with
+every part, captions.list). Context: ``live`` (apps.publisher.youtube_readback.panel_details),
+``snapshot`` (YouTubeVideoSnapshot or None), ``yt`` (video_state).
+{% endcomment %}
+{% if yt and not yt.deleted %}
+<div class="border-t border-stone-100 pt-3 space-y-3" data-yt-live>
+    <div class="flex items-baseline justify-between gap-2 flex-wrap">
+        <div class="text-[11px] font-semibold text-stone-400 uppercase tracking-wider">On YouTube now</div>
+        <div class="text-[11px] text-stone-400">
+            {% if live.fetched_at %}Read {{ live.fetched_at|timesince }} ago{% elif snapshot %}Not read yet; it will be within a few minutes{% else %}Not read yet{% endif %}
+            {% if next_sync_in %}· next read {{ next_sync_in }}{% endif %}
+        </div>
+    </div>
+    {% if snapshot.error %}
+    <p class="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">Last read failed: {{ snapshot.error }}</p>
+    {% endif %}
+
+    {% if live %}
+    {% with p=live.processing st=live.status c=live.content %}
+    {% if p.status == "processing" or yt.state == "processing" %}
+    <div class="space-y-1" data-yt-processing>
+        <div class="flex items-center justify-between text-xs text-stone-600">
+            <span class="font-semibold">Processing{% if p.percent is not None %} {{ p.percent }}%{% endif %}</span>
+            {% if yt.time_left %}<span class="text-stone-400">about {{ yt.time_left }} left</span>{% endif %}
+        </div>
+        <div class="h-1.5 rounded-full bg-stone-100 overflow-hidden"><div class="h-full bg-sky-500" style="width: {{ p.percent|default:5 }}%"></div></div>
+        {% if p.parts_total %}<p class="text-[11px] text-stone-400">{{ p.parts_processed|default:0 }} of about {{ p.parts_total }} parts.</p>{% endif %}
+    </div>
+    {% endif %}
+
+    <dl class="grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-2 text-xs">
+        <div><dt class="text-stone-400">Upload</dt><dd class="font-semibold text-stone-800">{{ st.upload_status|default:"—" }}{% if p.status %} · {{ p.status }}{% endif %}</dd></div>
+        <div><dt class="text-stone-400">Visibility</dt><dd class="font-semibold text-stone-800">{{ st.privacy_status|default:"—" }}{% if yt.publish_at_label and st.privacy_status == "private" %} · public {{ yt.publish_at_label }}{% endif %}</dd></div>
+        <div><dt class="text-stone-400">Length</dt><dd class="font-semibold text-stone-800">{% if live.duration_seconds is not None %}{{ live.duration_seconds|yt_seconds }}{% else %}—{% endif %}</dd></div>
+        <div><dt class="text-stone-400">Quality</dt><dd class="font-semibold text-stone-800">{{ c.definition|upper|default:"—" }}{% if c.dimension %} · {{ c.dimension|upper }}{% endif %}{% if c.projection and c.projection != "rectangular" %} · {{ c.projection }}{% endif %}</dd></div>
+        {% if live.video_stream %}
+        <div><dt class="text-stone-400">Frame</dt><dd class="font-semibold text-stone-800">{{ live.video_stream.width }}×{{ live.video_stream.height }}{% if live.video_stream.fps %} · {{ live.video_stream.fps|floatformat:"-2" }} fps{% endif %}{% if live.video_stream.codec %} · {{ live.video_stream.codec }}{% endif %}</dd></div>
+        {% endif %}
+        {% if live.file.file_size %}
+        <div><dt class="text-stone-400">File</dt><dd class="font-semibold text-stone-800 truncate" title="{{ live.file.file_name }}">{{ live.file.file_size|yt_bytes }}{% if live.file.container %} · {{ live.file.container }}{% endif %}{% if live.file.bitrate_bps %} · {{ live.file.bitrate_bps|yt_bitrate }}{% endif %}</dd></div>
+        {% endif %}
+        {% if live.audio_stream.codec %}
+        <div><dt class="text-stone-400">Audio</dt><dd class="font-semibold text-stone-800">{{ live.audio_stream.codec }}{% if live.audio_stream.channels %} · {{ live.audio_stream.channels }} ch{% endif %}{% if live.audio_stream.bitrate_bps %} · {{ live.audio_stream.bitrate_bps|yt_bitrate }}{% endif %}</dd></div>
+        {% endif %}
+        <div><dt class="text-stone-400">Content ID</dt><dd class="font-semibold {% if live.licensed_content %}text-amber-700{% else %}text-stone-800{% endif %}" title="contentDetails.licensedContent: claimed by a YouTube content partner">{% if live.licensed_content %}Claimed (licensed content){% elif live.licensed_content is False %}No claim{% else %}—{% endif %}</dd></div>
+        <div><dt class="text-stone-400">Age restriction</dt><dd class="font-semibold {% if live.age_restricted %}text-red-700{% else %}text-stone-800{% endif %}">{% if live.age_restricted %}Age-restricted{% else %}None{% endif %}</dd></div>
+        <div><dt class="text-stone-400">Regions</dt><dd class="font-semibold text-stone-800">{% if live.region_blocked %}Blocked in {{ live.region_blocked|join:", " }}{% elif live.region_allowed is not None %}Only {{ live.region_allowed|join:", "|default:"nowhere" }}{% else %}Everywhere{% endif %}</dd></div>
+    </dl>
+
+    {% if live.statistics %}
+    <dl class="flex flex-wrap gap-x-5 gap-y-1 text-xs" data-yt-stats>
+        <div><dt class="inline text-stone-400">Views</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ live.statistics.views|yt_number }}</dd></div>
+        <div><dt class="inline text-stone-400">Likes</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ live.statistics.likes|yt_number }}</dd></div>
+        <div><dt class="inline text-stone-400">Dislikes</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ live.statistics.dislikes|yt_number }}</dd></div>
+        <div><dt class="inline text-stone-400">Comments</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ live.statistics.comments|yt_number }}</dd></div>
+        <div><dt class="inline text-stone-400">Favourites</dt> <dd class="inline font-semibold text-stone-800 tabular-nums">{{ live.statistics.favorites|yt_number }}</dd></div>
+    </dl>
+    {% endif %}
+
+    {% if live.errors or live.warnings or live.hints or live.editor_suggestions or live.tag_suggestions %}
+    <div class="space-y-1.5" data-yt-suggestions>
+        <div class="text-[11px] font-semibold text-stone-500">YouTube's suggestions</div>
+        <ul class="space-y-1 text-xs">
+            {% for s in live.errors %}<li class="text-red-700">Error: {{ s.text }}</li>{% endfor %}
+            {% for s in live.warnings %}<li class="text-amber-700">Warning: {{ s.text }}</li>{% endfor %}
+            {% for s in live.hints %}<li class="text-stone-600">Hint: {{ s.text }}</li>{% endfor %}
+            {% for s in live.editor_suggestions %}<li class="text-stone-600">Editor: {{ s.text }}</li>{% endfor %}
+        </ul>
+        {% if live.tag_suggestions %}
+        <div class="flex flex-wrap gap-1">
+            <span class="text-[11px] text-stone-400 mr-1">Suggested tags:</span>
+            {% for tag in live.tag_suggestions %}<span class="px-1.5 py-0.5 rounded bg-stone-100 text-[11px] text-stone-700">{{ tag }}</span>{% endfor %}
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    <details class="group">
+        <summary class="text-xs font-semibold text-stone-600 cursor-pointer hover:text-orange-600">Everything YouTube reports</summary>
+        <div class="mt-2 space-y-3 text-xs text-stone-700">
+            {% if live.snippet.thumbnail_url %}
+            <img src="{{ live.snippet.thumbnail_url }}" alt="Thumbnail on YouTube" class="w-48 rounded-lg border border-stone-200" loading="lazy">
+            {% endif %}
+            <dl class="grid grid-cols-2 gap-x-4 gap-y-1.5">
+                <div><dt class="text-stone-400">Title on YouTube</dt><dd class="text-stone-800">{{ live.snippet.title|default:"—" }}</dd></div>
+                <div><dt class="text-stone-400">Category</dt><dd>{{ live.snippet.category_id|default:"—" }}</dd></div>
+                <div><dt class="text-stone-400">Languages</dt><dd>{{ live.snippet.default_language|default:"—" }} / audio {{ live.snippet.default_audio_language|default:"—" }}</dd></div>
+                <div><dt class="text-stone-400">License · embeddable · public stats</dt><dd>{{ st.license|default:"—" }} · {{ st.embeddable|yesno:"yes,no,—" }} · {{ st.public_stats_viewable|yesno:"yes,no,—" }}</dd></div>
+                <div><dt class="text-stone-400">Made for kids (YouTube · declared)</dt><dd>{{ st.made_for_kids|yesno:"yes,no,—" }} · {{ st.self_declared_made_for_kids|yesno:"yes,no,—" }}</dd></div>
+                <div><dt class="text-stone-400">Altered or synthetic</dt><dd>{{ st.contains_synthetic_media|yesno:"yes,no,—" }}</dd></div>
+                <div><dt class="text-stone-400">Paid promotion</dt><dd>{{ live.has_paid_product_placement|yesno:"yes,no,—" }}</dd></div>
+                <div><dt class="text-stone-400">Recorded</dt><dd>{{ live.recording_date|default:"—" }}</dd></div>
+                <div><dt class="text-stone-400">Captions flag</dt><dd>{{ c.caption|yesno:"yes,no,—" }}</dd></div>
+                <div><dt class="text-stone-400">Custom thumbnail</dt><dd>{{ c.has_custom_thumbnail|yesno:"yes,no,—" }}</dd></div>
+                {% if live.content_rating %}<div class="col-span-2"><dt class="text-stone-400">Content rating</dt><dd>{% for k, v in live.content_rating.items %}{{ k }}: {{ v }}{% if not forloop.last %}, {% endif %}{% endfor %}</dd></div>{% endif %}
+                {% if live.file.file_name %}<div class="col-span-2"><dt class="text-stone-400">Uploaded file</dt><dd class="break-all">{{ live.file.file_name }}{% if live.file.creation_time %} · created {{ live.file.creation_time }}{% endif %}</dd></div>{% endif %}
+                {% if p.status %}<div class="col-span-2"><dt class="text-stone-400">Availability (file · issues · tags · editor · thumbnails)</dt><dd>{{ p.file_details_availability|default:"—" }} · {{ p.processing_issues_availability|default:"—" }} · {{ p.tag_suggestions_availability|default:"—" }} · {{ p.editor_suggestions_availability|default:"—" }} · {{ p.thumbnails_availability|default:"—" }}</dd></div>{% endif %}
+            </dl>
+            {% if live.topics %}
+            <div><span class="text-stone-400">Topics:</span> {% for t in live.topics %}<a href="{{ t.url }}" target="_blank" rel="noopener noreferrer" class="underline underline-offset-2 hover:text-orange-600">{{ t.label }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+            {% endif %}
+            <p class="text-[11px] text-stone-400">Parts read: {{ live.parts|join:", " }}.</p>
+        </div>
+    </details>
+    {% endwith %}
+    {% endif %}
+
+    <div class="grid sm:grid-cols-2 gap-3">
+        <div data-yt-captions>
+            <div class="text-[11px] font-semibold text-stone-500 mb-1">Caption tracks on YouTube</div>
+            {% if live.captions %}
+            <ul class="space-y-0.5 text-xs">
+                {% for t in live.captions %}
+                <li class="flex items-center gap-1.5">
+                    <span class="font-semibold text-stone-800">{{ t.language }}</span>
+                    {% if t.name %}<span class="text-stone-500 truncate">{{ t.name }}</span>{% endif %}
+                    {% if t.automatic %}<span class="px-1 rounded bg-stone-100 text-[10px] text-stone-500">automatic</span>{% endif %}
+                    {% if t.is_draft %}<span class="px-1 rounded bg-amber-50 text-[10px] text-amber-700">draft</span>{% endif %}
+                    {% if t.status and t.status != "serving" %}<span class="px-1 rounded {% if t.status == 'failed' %}bg-red-50 text-red-700{% else %}bg-sky-50 text-sky-700{% endif %} text-[10px]">{{ t.status }}{% if t.failure_reason %}: {{ t.failure_reason }}{% endif %}</span>{% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            {% elif live.captions_fetched_at %}
+            <p class="text-xs text-stone-400">None yet.</p>
+            {% else %}
+            <p class="text-xs text-stone-400">Not read yet (read once processing finishes, a day after publishing, and on Refresh).</p>
+            {% endif %}
+            {% if live.captions_error %}<p class="text-[11px] text-amber-700 mt-1">{{ live.captions_error }}</p>{% endif %}
+            {% if live.captions_fetched_at %}<p class="text-[11px] text-stone-400 mt-1">Read {{ live.captions_fetched_at|timesince }} ago.</p>{% endif %}
+        </div>
+        <div data-yt-localizations>
+            <div class="text-[11px] font-semibold text-stone-500 mb-1">Translations on YouTube</div>
+            {% if live.localizations %}
+            <ul class="space-y-0.5 text-xs">
+                {% for lang, loc in live.localizations %}
+                <li class="truncate"><span class="font-semibold text-stone-800">{{ lang }}</span> <span class="text-stone-500">{{ loc.title }}</span></li>
+                {% endfor %}
+            </ul>
+            {% elif live %}
+            <p class="text-xs text-stone-400">None.</p>
+            {% else %}
+            <p class="text-xs text-stone-400">Not read yet.</p>
+            {% endif %}
+        </div>
+    </div>
+</div>
+{% endif %}

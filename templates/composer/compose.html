@@ -1132,19 +1132,43 @@
                                 Advanced
                             </button>
                             <div x-show="advancedOpen[accId]" x-transition class="mt-3 space-y-3">
-                                <!-- Upload now, YouTube publishes at the scheduled time -->
+                                <!-- Upload now: unlisted until launch (default), or private with YouTube's own publish time (DROIX) -->
                                 <input type="hidden" :name="'yt_upload_now_present_' + accId" value="1">
-                                <label class="flex items-start gap-2 cursor-pointer">
-                                    <input type="checkbox"
-                                           :name="'yt_upload_now_' + accId"
-                                           value="true"
-                                           :checked="platformExtras[accId]?.schedule_mode === 'upload_now'"
-                                           class="w-4 h-4 mt-0.5 rounded border-stone-300 text-orange-500 focus:ring-orange-200">
-                                    <span class="text-sm text-stone-700">
-                                        Upload now
-                                        <span class="block text-[11px] text-stone-400 font-normal">Uploads as soon as it's scheduled, private; YouTube publishes it at the scheduled time</span>
-                                    </span>
-                                </label>
+                                <div x-data="{
+                                        early: ['upload_unlisted', 'upload_now'].includes(platformExtras[accId]?.schedule_mode),
+                                        mode: platformExtras[accId]?.schedule_mode === 'upload_now' ? 'upload_now' : 'upload_unlisted',
+                                     }">
+                                    <label class="flex items-start gap-2 cursor-pointer">
+                                        <input type="checkbox"
+                                               :name="'yt_upload_now_' + accId"
+                                               value="true"
+                                               x-model="early"
+                                               class="w-4 h-4 mt-0.5 rounded border-stone-300 text-orange-500 focus:ring-orange-200">
+                                        <span class="text-sm text-stone-700">
+                                            Upload now
+                                            <span class="block text-[11px] text-stone-400 font-normal">Uploads as soon as it's scheduled, so the video's link exists before launch</span>
+                                        </span>
+                                    </label>
+                                    <div x-show="early" x-cloak class="ml-6 mt-2 space-y-1.5" data-yt-upload-mode>
+                                        <label class="flex items-start gap-2 cursor-pointer">
+                                            <input type="radio" :name="'yt_upload_mode_' + accId" value="upload_unlisted" x-model="mode"
+                                                   class="w-3.5 h-3.5 mt-0.5 border-stone-300 text-orange-500 focus:ring-orange-200">
+                                            <span class="text-xs text-stone-700">
+                                                Unlisted until launch
+                                                <span class="block text-[11px] text-stone-400 font-normal">The link and embed work at once (for the blog); BrightBean makes it public at the scheduled time. Whether YouTube notifies subscribers then isn't verified.</span>
+                                            </span>
+                                        </label>
+                                        <label class="flex items-start gap-2 cursor-pointer">
+                                            <input type="radio" :name="'yt_upload_mode_' + accId" value="upload_now" x-model="mode"
+                                                   class="w-3.5 h-3.5 mt-0.5 border-stone-300 text-orange-500 focus:ring-orange-200">
+                                            <span class="text-xs text-stone-700">
+                                                Private, YouTube publishes
+                                                <span class="block text-[11px] text-stone-400 font-normal">Private with YouTube's own publish time; nobody can watch the link until then</span>
+                                            </span>
+                                        </label>
+                                        <p class="text-[11px] text-stone-400">The choice applies when the video is uploaded; an uploaded video keeps the way it was uploaded.</p>
+                                    </div>
+                                </div>
                                 <!-- Made for Kids -->
                                 <label class="flex items-start gap-2 cursor-pointer">
                                     <input type="checkbox"

@@ -191,3 +191,39 @@ class ChannelInsight(models.Model):
 
     def __str__(self) -> str:
         return f"{self.social_account_id} · {self.kind}"
+
+
+class YouTubeVideoReport(models.Model):
+    """Per-video YouTube Analytics reports for one published post (DROIX).
+
+    ``data`` is ``YouTubeProvider.get_video_analytics``: lifetime totals,
+    daily views, the audience retention curve, traffic sources (and their
+    detail), playback locations, devices, operating systems, countries and
+    demographics, plus ``errors`` for any kind YouTube refused. One row per
+    post, overwritten by ``apps.analytics.youtube_video_reports``.
+
+    A copy of YouTube API data: deleted with the post (FK cascade) and by the
+    retention job when ``captured_at`` (the last successful fetch) is older
+    than ``DELETE_DAYS``.
+    """
+
+    platform_post = models.OneToOneField(
+        "composer.PlatformPost",
+        on_delete=models.CASCADE,
+        related_name="youtube_video_report",
+    )
+    video_id = models.CharField(max_length=64)
+    data = models.JSONField(default=dict, blank=True)
+    start_date = models.DateField(null=True, blank=True)
+    end_date = models.DateField(null=True, blank=True)
+    captured_at = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True, default="")
+    failure_count = models.PositiveSmallIntegerField(default=0)
+    next_sync_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "analytics_youtube_video_report"
+
+    def __str__(self) -> str:
+        return f"YouTubeVideoReport({self.video_id})"

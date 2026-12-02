@@ -341,7 +341,7 @@ def queue_sections(account: SocialAccount, *, only: str = "") -> list[dict[str, 
     keys = [only] if only in QUEUE_SECTIONS else list(QUEUE_SECTIONS)
     base = (
         _with_effective_at(account_posts(account))
-        .select_related("post")
+        .select_related("post", "social_account")
         .prefetch_related("post__media_attachments__media_asset")
     )
     sections = []
@@ -368,7 +368,7 @@ def recent_posts(account: SocialAccount, *, with_metrics: bool, limit: int = REC
     posts = list(
         account_posts(account)
         .filter(status=PlatformPost.Status.PUBLISHED, published_at__isnull=False)
-        .select_related("post")
+        .select_related("post", "social_account")
         .prefetch_related("post__media_attachments__media_asset")
         .order_by("-published_at")[:limit]
     )

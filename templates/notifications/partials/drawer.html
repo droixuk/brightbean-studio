@@ -80,6 +80,13 @@
                 </div>
                 {% endif %}
             </a>
+            {% if n.data.video_url %}
+            {# A YouTube video the notification is about (DROIX). #}
+            <div class="flex gap-3 px-5 pb-3 -mt-2 pl-16 text-[11px] font-semibold">
+                <a href="{{ n.data.video_url }}" target="_blank" rel="noopener noreferrer" class="text-stone-500 hover:text-orange-600">Watch on YouTube ↗</a>
+                {% if n.data.studio_url %}<a href="{{ n.data.studio_url }}" target="_blank" rel="noopener noreferrer" class="text-stone-500 hover:text-orange-600">Studio ↗</a>{% endif %}
+            </div>
+            {% endif %}
         </li>
         {% endfor %}
     </ul>

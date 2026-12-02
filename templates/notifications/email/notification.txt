@@ -2,7 +2,9 @@
 
 {{ notification.body }}
 
-{% if notification.data.action_url %}View details: {{ notification.data.action_url }}{% endif %}
+{% if notification.data.video_url %}Video on YouTube: {{ notification.data.video_url }}{% if notification.data.studio_url %}
+YouTube Studio: {{ notification.data.studio_url }}{% endif %}
+{% endif %}{% if notification.data.action_url %}View details: {{ notification.data.action_url }}{% endif %}
 
 ---
 You received this because of your notification settings.

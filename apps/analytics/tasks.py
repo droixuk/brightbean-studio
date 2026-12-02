@@ -1724,3 +1724,17 @@ def sync_all_channel_insights() -> None:
             remove_existing_tasks=True,
         )
     logger.info("channel insights: queued %s account(s)", len(ids))
+
+
+@background(schedule=0)
+def sync_youtube_video_reports() -> None:
+    """Per-video YouTube Analytics reports that are due (DROIX).
+
+    See ``apps.analytics.youtube_video_reports``: retention, traffic sources,
+    devices, countries, demographics and lifetime totals per published video.
+    """
+    from .youtube_video_reports import sweep
+
+    written = sweep()
+    if written:
+        logger.info("YouTube video reports: %d refreshed", written)

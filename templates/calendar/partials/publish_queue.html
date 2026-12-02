@@ -3,7 +3,7 @@
 Queue tab partial for the Publish page.
 Shows all scheduled platform posts grouped by date. Loaded via HTMX into #tab-content.
 {% endcomment %}
-{% load tz %}
+{% load tz youtube_video_tags %}
 
 <div{% if is_htmx %} class="tab-slide-in"{% endif %}>
     {% if platform_posts %}
@@ -80,6 +80,11 @@ Shows all scheduled platform posts grouped by date. Loaded via HTMX into #tab-co
                         </div>
                         {% endif %}
                     </div>
+
+                    {% if pp.social_account.platform == "youtube" %}{% youtube_video_state pp as yt %}{% if yt %}
+                    <!-- Already on YouTube ("upload now"): its state, URL and embed (DROIX) -->
+                    <div class="border-t border-stone-100 px-4 py-2.5">{% include "partials/_youtube_video_state.html" with yt=yt %}</div>
+                    {% endif %}{% endif %}
 
                     <!-- Footer -->
                     <div class="flex items-center justify-between border-t border-stone-100 px-4 py-2.5">

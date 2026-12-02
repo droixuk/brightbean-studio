@@ -48,6 +48,12 @@
         </p>
         {% endif %}
 
+        {% if notification.data.video_url %}
+        <p style="margin:0 0 20px;font-size:13px;color:#57534E;line-height:1.65;">
+          The video on YouTube: <a href="{{ notification.data.video_url }}" target="_blank" rel="noopener" style="color:#F97316;">{{ notification.data.video_url }}</a>{% if notification.data.studio_url %} · <a href="{{ notification.data.studio_url }}" target="_blank" rel="noopener" style="color:#F97316;">YouTube Studio</a>{% endif %}
+        </p>
+        {% endif %}
+
         {% if notification.data.action_url %}
         <table role="presentation" cellpadding="0" cellspacing="0" border="0">
           <tr>

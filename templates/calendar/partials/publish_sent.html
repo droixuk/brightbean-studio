@@ -3,7 +3,7 @@
 Sent tab partial for the Publish page.
 Shows all published/partially_published platform posts. Loaded via HTMX into #tab-content.
 {% endcomment %}
-{% load tz %}
+{% load tz youtube_video_tags %}
 
 <div x-data{% if is_htmx %} class="tab-slide-in"{% endif %}>
     {% if platform_posts %}
@@ -73,6 +73,9 @@ Shows all published/partially_published platform posts. Loaded via HTMX into #ta
                     {% if pp.first_comment_status == "failed" %}
                     <p class="text-[11px] text-amber-600 mt-1 max-w-[220px] truncate" title="{{ pp.first_comment_error }}">First comment failed</p>
                     {% endif %}
+                    {% if pp.social_account.platform == "youtube" %}{% youtube_video_state pp as yt %}{% if yt %}
+                    <div class="mt-1.5">{% include "partials/_youtube_video_state.html" with yt=yt %}</div>
+                    {% endif %}{% endif %}
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500 tabular-nums whitespace-nowrap">
                     {% with sent_at=pp.sent_at %}

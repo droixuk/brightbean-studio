@@ -277,3 +277,124 @@ register_tool(
         handler=_set_youtube_playlists,
     )
 )
+
+
+# ---------------------------------------------------------------------------
+# Read-back: the video as YouTube reports it, and its Analytics (DROIX)
+# ---------------------------------------------------------------------------
+
+
+def _get_youtube_video(args: dict, context: dict[str, Any]) -> dict:
+    from apps.api.routers.youtube import _video_body
+
+    return _wrap_text(_video_body(_youtube_row(args, context)))
+
+
+def _refresh_youtube_video(args: dict, context: dict[str, Any]) -> dict:
+    from apps.analytics import youtube_video_reports
+    from apps.api.routers.youtube import _video_body
+    from apps.publisher import youtube_readback
+
+    _require_perm(context, "create_posts")
+    if args.get("analytics"):
+        _require_perm(context, "view_analytics")
+    pp = _youtube_row(args, context)
+    before = youtube_readback.snapshot_of(pp)
+    captions_before = before.captions_fetched_at if before else None
+    try:
+        snap = youtube_readback.refresh(pp, captions=bool(args.get("captions", True)))
+    except youtube_readback.ReadbackError as exc:
+        raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    units = youtube_readback.VIDEOS_LIST_UNITS
+    if snap.captions_fetched_at and snap.captions_fetched_at != captions_before:
+        units += youtube_readback.CAPTIONS_LIST_UNITS
+    if args.get("analytics"):
+        try:
+            youtube_video_reports.refresh_report(pp)
+        except youtube_video_reports.ReportUnavailableError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    return _wrap_text(_video_body(pp, units=units))
+
+
+def _get_youtube_video_analytics(args: dict, context: dict[str, Any]) -> dict:
+    from apps.analytics import youtube_video_reports
+    from apps.api.routers.youtube import _analytics_body
+
+    _require_perm(context, "view_analytics")
+    pp = _youtube_row(args, context)
+    if args.get("refresh"):
+        try:
+            youtube_video_reports.refresh_report(pp)
+        except youtube_video_reports.ReportUnavailableError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    return _wrap_text(_analytics_body(pp))
+
+
+register_tool(
+    Tool(
+        name="get_youtube_video",
+        description=(
+            "A post's YouTube video as BrightBean last read it from YouTube: URL, Studio link, embed code, live "
+            "state (processing %, private until publishAt, public, unlisted, failed/rejected and why, deleted), "
+            "and the stored videos.list snapshot (status, processing, file details, suggestions, statistics, "
+            "content rating, region restriction, licensed content, localizations, topics, player) plus "
+            "captions.list (automatic tracks included). No YouTube call."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {"post_id": _UUID, "social_account_id": _ACCOUNT_PICK},
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+        handler=_get_youtube_video,
+        read_only=True,
+    )
+)
+
+register_tool(
+    Tool(
+        name="refresh_youtube_video",
+        description=(
+            "Read a post's YouTube video back from YouTube now: videos.list with every part (1 quota unit) and "
+            "captions.list (50 units; captions=false skips it). analytics=true also fetches its per-video "
+            "YouTube Analytics (needs view_analytics). Requires create_posts. Returns what get_youtube_video does."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": _UUID,
+                "social_account_id": _ACCOUNT_PICK,
+                "captions": {"type": "boolean", "default": True},
+                "analytics": {"type": "boolean", "default": False},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+        handler=_refresh_youtube_video,
+    )
+)
+
+register_tool(
+    Tool(
+        name="get_youtube_video_analytics",
+        description=(
+            "Per-video YouTube Analytics for a published post: lifetime totals (views, watch time, average view "
+            "duration and percentage, likes, dislikes, comments, shares, subscribers gained/lost), daily views, the "
+            "audience retention curve, traffic sources and their detail (search terms, suggesting videos, external "
+            "sites), playback locations, devices, operating systems, top countries, age/gender and card metrics. "
+            "refresh=true fetches it now. Requires view_analytics. Impressions and CTR are not in this API."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": _UUID,
+                "social_account_id": _ACCOUNT_PICK,
+                "refresh": {"type": "boolean", "default": False},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+        handler=_get_youtube_video_analytics,
+        read_only=True,
+    )
+)

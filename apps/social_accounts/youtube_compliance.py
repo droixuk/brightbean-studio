@@ -296,6 +296,21 @@ def _delete_expired(account, now):
     ).values("pk")
     old_statistics.exclude(pk__in=current_lifetime).delete()
     YouTubePeriodReport.objects.filter(social_account=account, captured_at__lte=cutoff).delete()
+    # Read-back copies of each video (DROIX): the videos.list snapshot, its
+    # captions.list copy and the per-video Analytics reports, each judged by
+    # its own last successful retrieval.
+    from apps.analytics.models import YouTubeVideoReport
+    from apps.publisher.models import YouTubeVideoSnapshot
+
+    YouTubeVideoSnapshot.objects.filter(platform_post__social_account=account).filter(
+        Q(fetched_at__lte=cutoff) | Q(fetched_at__isnull=True, created_at__lte=cutoff)
+    ).delete()
+    YouTubeVideoSnapshot.objects.filter(platform_post__social_account=account, captions_fetched_at__lte=cutoff).update(
+        captions=[], captions_fetched_at=None
+    )
+    YouTubeVideoReport.objects.filter(platform_post__social_account=account).filter(
+        Q(captured_at__lte=cutoff) | Q(captured_at__isnull=True, updated_at__lte=cutoff)
+    ).delete()
     # Channel insights are refreshed daily; a row the sync has not refreshed
     # within the window (its ``captured_at`` is the last successful fetch) goes.
     ChannelInsight.objects.filter(social_account=account, captured_at__lte=cutoff).delete()

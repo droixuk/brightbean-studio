@@ -2,6 +2,7 @@
 List view - table format of posts.
 Context: posts, workspace.
 {% endcomment %}
+{% load youtube_video_tags %}
 
 <div x-data class="bg-white overflow-x-auto" style="animation: slideUp 200ms cubic-bezier(0.16,1,0.3,1) both">
     {% if posts %}
@@ -44,6 +45,9 @@ Context: posts, workspace.
                         </span>
                         {% endfor %}
                     </div>
+                    {% for pp in post.platform_posts.all %}{% if pp.social_account.platform == "youtube" %}{% youtube_video_state pp as yt %}{% if yt %}
+                    <div class="mt-1.5">{% include "partials/_youtube_video_state.html" with yt=yt %}</div>
+                    {% endif %}{% endif %}{% endfor %}
                 </td>
                 <td class="px-4 py-3 text-xs text-stone-500">
                     {{ post.author.display_name|default:"-" }}

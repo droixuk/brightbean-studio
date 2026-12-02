@@ -2,7 +2,7 @@
 Day view - single-day timeline with hourly divisions.
 Context: day_slots, target_date, workspace.
 {% endcomment %}
-{% load tz %}
+{% load tz youtube_video_tags %}
 
 <div class="bg-white mx-auto" style="animation: slideUp 200ms cubic-bezier(0.16,1,0.3,1) both; max-height: calc(100vh - 200px); overflow-y: auto;">
 {% for cell in day_slots %}
@@ -64,6 +64,7 @@ Context: day_slots, target_date, workspace.
                 {% endwith %}
                 {% if pp.effective_at %}<span class="tabular-nums font-semibold flex-shrink-0">{% timezone display_timezone %}{{ pp.effective_at|time:"H:i" }}{% endtimezone %}</span>{% endif %}
                 <span class="truncate">{{ pp.effective_title|default:pp.effective_caption_snippet|truncatechars:28 }}</span>
+                {% if pp.social_account.platform == "youtube" %}{% youtube_video_state pp as yt %}{% include "partials/_youtube_video_state.html" with yt=yt variant="badge" %}{% endif %}
                 {% if pp.takes_calendar_slot %}
                 <span class="calendar-post-slot-check" title="Scheduled in a channel slot">
                     <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="3"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg>

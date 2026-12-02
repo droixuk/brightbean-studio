@@ -466,7 +466,7 @@ register_tool(
         name="update_youtube_settings",
         description=(
             "Change the YouTube settings of a draft or scheduled post's YouTube account (category, paid promotion, "
-            "AI disclosure, languages, translations, tags, thumbnail, privacy, upload_now, …). Omitted fields stay; "
+            "AI disclosure, languages, translations, tags, thumbnail, privacy, schedule_mode, …). Omitted fields stay; "
             "null unsets. A video already on YouTube only changes when push_youtube_changes is called."
         ),
         input_schema={

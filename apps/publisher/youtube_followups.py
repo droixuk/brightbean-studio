@@ -55,7 +55,7 @@ from providers.exceptions import (
     is_long_quota_window,
 )
 
-from . import youtube_publish_at
+from . import youtube_publish_at, youtube_video
 from .models import YouTubeCaptionTrack, YouTubePlaylistItem
 from .youtube_languages import InvalidYouTubeLanguageError, normalize_youtube_language, youtube_language_name
 
@@ -926,6 +926,7 @@ def _notify_failure(platform_post, subject: str, message: str) -> None:
                 "post_id": str(platform_post.post_id),
                 "platform_post_id": str(platform_post.id),
                 "platform": "youtube",
+                **youtube_video.notification_links(platform_post),
             },
         )
     except Exception:

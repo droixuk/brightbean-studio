@@ -3,7 +3,7 @@
 Drafts tab partial for the Publish page.
 Shows all draft platform posts in a table. Loaded via HTMX into #tab-content.
 {% endcomment %}
-{% load tz %}
+{% load tz youtube_video_tags %}
 
 <div x-data{% if is_htmx %} class="tab-slide-in"{% endif %}>
     {% if platform_posts %}
@@ -57,8 +57,12 @@ Shows all draft platform posts in a table. Loaded via HTMX into #tab-content.
                     {% endif %}
                     {% endwith %}
                 </td>
-                <td class="px-4 py-3 text-sm text-stone-600 max-w-xs truncate">
-                    {{ pp.effective_title|default:pp.effective_caption_snippet|default:"(no caption)" }}
+                <td class="px-4 py-3 text-sm text-stone-600 max-w-xs">
+                    <div class="truncate">{{ pp.effective_title|default:pp.effective_caption_snippet|default:"(no caption)" }}</div>
+                    {% if pp.social_account.platform == "youtube" %}{% youtube_video_state pp as yt %}{% if yt %}
+                    {# An "upload now" video whose schedule was cancelled is still on YouTube, private (DROIX). #}
+                    <div class="mt-1">{% include "partials/_youtube_video_state.html" with yt=yt %}</div>
+                    {% endif %}{% endif %}
                 </td>
                 <td class="px-4 py-3">
                     <div class="flex items-center gap-2">

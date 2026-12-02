@@ -1,7 +1,7 @@
 {% comment %}
 Overview tab. Context: shell context + views._overview_context.
 {% endcomment %}
-{% load analytics_extras %}
+{% load analytics_extras youtube_video_tags %}
 <style>
     /* The shared slots grid sizes its columns for the full-width settings card. */
     .channel-schedule [id^="slots-grid-"] th { min-width: 64px; }
@@ -137,7 +137,10 @@ Overview tab. Context: shell context + views._overview_context.
                 {% endif %}{% endfor %}
             </dl>
             {% endif %}
-            {% if row.pp.permalink %}
+            {% if row.pp.social_account.platform == "youtube" %}{% youtube_video_state row.pp as yt %}{% endif %}
+            {% if yt and row.pp.social_account.platform == "youtube" %}
+            <div class="mt-auto">{% include "partials/_youtube_video_state.html" with yt=yt %}</div>
+            {% elif row.pp.permalink %}
             <a href="{{ row.pp.permalink }}" target="_blank" rel="noopener noreferrer" class="mt-auto text-xs font-medium text-stone-500 hover:text-orange-600">View on platform ↗</a>
             {% endif %}
         </article>

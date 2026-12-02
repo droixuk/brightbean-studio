@@ -109,6 +109,8 @@ YOUTUBE_EXTRA_KEPT_ON_SAVE = (
     "uploaded_for_publish_at",
     "publish_at_video_id",
     "publish_at_platform_post",
+    "publish_at_mode",
+    "early_privacy",
     "youtube_remote",
 )
 
@@ -406,12 +408,16 @@ def _sync_platform_posts(request, post, workspace, initial_status=None):
                 "tags": tags_list,
                 "thumbnail_asset_id": thumb_id,
             }
-            # "Upload now — YouTube publishes it at the scheduled time". Only a
-            # form that rendered the checkbox (it sends the marker) decides; any
-            # other save keeps the value set through the API or an admin.
+            # "Upload now": unlisted until launch (the default) or private with
+            # YouTube's own publish time. Only a form that rendered the checkbox
+            # (it sends the marker) decides; any other save keeps the value set
+            # through the API or an admin.
             if f"yt_upload_now_present_{acc_id}" in request.POST:
                 if request.POST.get(f"yt_upload_now_{acc_id}") == "true":
-                    pp.platform_extra["schedule_mode"] = "upload_now"
+                    mode = request.POST.get(f"yt_upload_mode_{acc_id}") or "upload_unlisted"
+                    pp.platform_extra["schedule_mode"] = (
+                        mode if mode in ("upload_unlisted", "upload_now") else "upload_unlisted"
+                    )
                 else:
                     pp.platform_extra.pop("schedule_mode", None)
             # "More settings" and "Languages": validated by save_post already
@@ -2634,7 +2640,9 @@ def youtube_options(request, workspace_id, account_id):
     )
 
 
-_YOUTUBE_VIDEO_ACTIONS = frozenset({"push", "compare", "unlist", "delete"})
+# "compare" and "refresh" only read; the others change the video on YouTube.
+_YOUTUBE_VIDEO_ACTIONS = frozenset({"push", "compare", "unlist", "delete", "refresh"})
+_YOUTUBE_READ_ONLY_ACTIONS = frozenset({"compare", "refresh"})
 
 
 def _apply_youtube_form(request, post, pp) -> str:
@@ -2690,10 +2698,10 @@ def _youtube_push_message(result) -> str:
 @require_permission("create_posts")
 @require_POST
 def youtube_video_action(request, workspace_id, post_id, platform_post_id, action):
-    """The "YouTube video" panel's buttons: push, compare, unlist, delete.
+    """The "YouTube video" panel's buttons: push, compare, refresh, unlist, delete.
 
     Explicit actions only — nothing here runs on a save. Every action but
-    "compare" changes a live video, so it needs ``publish_directly``; "delete"
+    "compare" and "refresh" (a read-back) changes a live video, so it needs ``publish_directly``; "delete"
     also needs ``confirm=delete`` in the request (the panel asks first).
     Returns the re-rendered panel.
     """
@@ -2705,7 +2713,7 @@ def youtube_video_action(request, workspace_id, post_id, platform_post_id, actio
     perms = membership.effective_permissions if membership else {}
     if post.author != request.user and not perms.get("edit_others_posts", False):
         raise PermissionDenied("You do not have permission to edit this post.")
-    if action != "compare" and not perms.get("publish_directly", False):
+    if action not in _YOUTUBE_READ_ONLY_ACTIONS and not perms.get("publish_directly", False):
         raise PermissionDenied("Changing a video on YouTube needs the permission to publish directly.")
     pp = get_object_or_404(
         PlatformPost.objects.select_related("social_account", "post__author"),
@@ -2731,6 +2739,14 @@ def youtube_video_action(request, workspace_id, post_id, platform_post_id, actio
                     )
                 result = youtube_video.push_changes(pp, user=request.user, dry_run=action == "compare")
                 message = _youtube_push_message(result)
+        elif action == "refresh":
+            from apps.publisher import youtube_readback
+
+            try:
+                youtube_readback.refresh(pp)
+                message = "Read from YouTube just now."
+            except youtube_readback.ReadbackError as exc:
+                error = str(exc)
         elif action == "unlist":
             youtube_video.unlist_video(pp, user=request.user)
             message = "The video is now unlisted on YouTube."

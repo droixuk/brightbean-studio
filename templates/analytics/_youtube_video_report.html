@@ -1,0 +1,96 @@
+{% load analytics_extras youtube_video_tags %}
+{% comment %}
+Per-video YouTube Analytics in the post drawer (DROIX).
+Context: ``r`` (apps.analytics.youtube_video_reports.drawer_context).
+{% endcomment %}
+<div data-yt-report style="margin-top: 22px;">
+    <div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px;">
+        <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-ghost);">YouTube Analytics</div>
+        {% if r.exists and r.captured_at %}
+        <div style="font-size: 0.6875rem; color: var(--text-tertiary);">{{ r.start|date:"j M Y" }} – {{ r.end|date:"j M Y" }} · read {{ r.captured_at|timesince }} ago</div>
+        {% endif %}
+    </div>
+
+    {% if not r.exists %}
+        <p style="font-size: 0.8125rem; color: var(--text-tertiary);">{% if r.eligible %}Not read yet. It is read within the next hour, or now with "Refresh from YouTube".{% else %}Read once the video is published.{% endif %}</p>
+    {% else %}
+        {% if r.error %}<p style="font-size: 0.75rem; color: #b45309; margin-bottom: 8px;">Last read failed: {{ r.error }}</p>{% endif %}
+
+        {% if r.tiles %}
+        <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px;">
+            {% for t in r.tiles %}
+            <div style="padding: 10px 12px; border-radius: var(--radius-lg); border: 1px solid var(--border); background: #fff;">
+                <div style="font-size: 0.65rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">{{ t.label }}</div>
+                <div style="font-size: 1.05rem; font-weight: 700; color: var(--text-primary);" class="tabular-nums">
+                    {% if t.kind == "seconds" %}{{ t.value|yt_seconds }}{% elif t.kind == "percent" %}{{ t.value|yt_percent }}{% else %}{{ t.value|yt_number }}{% endif %}
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if r.daily_views %}
+        <div style="margin-top: 16px;" data-yt-daily>
+            <div style="display: flex; justify-content: space-between; font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">
+                <span>Daily views</span><span class="tabular-nums" style="color: var(--text-tertiary); font-weight: 500;">peak {{ r.daily_peak|yt_number }}</span>
+            </div>
+            {% sparkline r.daily_views "var(--primary)" 400 56 %}
+            <div style="display: flex; justify-content: space-between; font-size: 0.65rem; color: var(--text-tertiary);"><span>{{ r.daily_first }}</span><span>{{ r.daily_last }}</span></div>
+        </div>
+        {% endif %}
+
+        {% if r.retention %}
+        <div style="margin-top: 16px;" data-yt-retention>
+            <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Audience retention <span style="font-weight: 500; color: var(--text-tertiary);">(share of viewers still watching, along the video)</span></div>
+            {% retention_chart r.retention 400 120 %}
+        </div>
+        {% endif %}
+
+        <div style="display: grid; grid-template-columns: 1fr; gap: 16px; margin-top: 16px;">
+            {% if r.traffic_sources %}
+            {% include "analytics/_youtube_share_rows.html" with title="Traffic sources" rows=r.traffic_sources %}
+            {% endif %}
+            {% for d in r.traffic_details %}
+            <div>
+                <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">{{ d.label }}</div>
+                <ol style="font-size: 0.75rem; color: var(--text-primary);" class="space-y-0.5">
+                    {% for row in d.rows %}<li style="display: flex; justify-content: space-between; gap: 8px;"><span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ row.label }}</span><span class="tabular-nums" style="color: var(--text-tertiary);">{{ row.views|yt_number }}</span></li>{% endfor %}
+                </ol>
+            </div>
+            {% endfor %}
+            {% if r.playback_locations %}
+            {% include "analytics/_youtube_share_rows.html" with title="Playback locations" rows=r.playback_locations %}
+            {% endif %}
+            {% if r.devices %}
+            {% include "analytics/_youtube_share_rows.html" with title="Device types" rows=r.devices %}
+            {% endif %}
+            {% if r.operating_systems %}
+            {% include "analytics/_youtube_share_rows.html" with title="Operating systems" rows=r.operating_systems %}
+            {% endif %}
+            {% if r.countries %}
+            {% include "analytics/_youtube_share_rows.html" with title="Top countries" rows=r.countries %}
+            {% endif %}
+            {% if r.age or r.gender %}
+            <div data-yt-demographics>
+                <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Viewers by age and gender <span style="font-weight: 500; color: var(--text-tertiary);">(signed-in viewers)</span></div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 0.75rem;">
+                    <ul class="space-y-0.5">{% for row in r.age %}<li style="display: flex; justify-content: space-between;"><span>{{ row.label }}</span><span class="tabular-nums" style="color: var(--text-tertiary);">{{ row.value|yt_percent }}</span></li>{% endfor %}</ul>
+                    <ul class="space-y-0.5">{% for row in r.gender %}<li style="display: flex; justify-content: space-between;"><span>{{ row.label }}</span><span class="tabular-nums" style="color: var(--text-tertiary);">{{ row.value|yt_percent }}</span></li>{% endfor %}</ul>
+                </div>
+            </div>
+            {% endif %}
+            {% if r.card_tiles %}
+            <div>
+                <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">Cards</div>
+                <dl style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; font-size: 0.75rem;">
+                    {% for t in r.card_tiles %}<div><dt style="color: var(--text-tertiary);">{{ t.label }}</dt><dd class="tabular-nums" style="font-weight: 600;">{% if t.kind == "ratio" %}{{ t.value|yt_ratio_percent }}{% else %}{{ t.value|yt_number }}{% endif %}</dd></div>{% endfor %}
+                </dl>
+            </div>
+            {% endif %}
+        </div>
+        {% if r.errors %}
+        <p style="margin-top: 12px; font-size: 0.6875rem; color: var(--text-tertiary);">Not available from YouTube: {% for kind, message in r.errors.items %}{{ kind }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>
+        {% endif %}
+        <p style="margin-top: 8px; font-size: 0.6875rem; color: var(--text-tertiary);">From the YouTube Analytics API, which runs a day or two behind. Impressions and click-through rate aren't in it: they come only from YouTube's bulk Reporting API, which BrightBean doesn't read yet.</p>
+    {% endif %}
+</div>

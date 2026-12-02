@@ -80,3 +80,17 @@ def confirm_pending_publishes():
     settled = PublishEngine().confirm_pending_publishes()
     if settled:
         logger.info("Publish confirmation sweep settled %d platform post(s)", settled)
+
+
+@background(schedule=0)
+def sync_youtube_readback():
+    """Read YouTube posts' videos back from YouTube on their cadence (DROIX).
+
+    See ``apps.publisher.youtube_readback``: a DB query when nothing is due,
+    else one ``videos.list`` (1 unit) per 50 due videos per channel.
+    """
+    from apps.publisher.youtube_readback import sweep
+
+    read = sweep()
+    if read:
+        logger.info("YouTube read-back: %d video(s) read", read)

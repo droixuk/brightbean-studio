@@ -2,7 +2,7 @@
 Queue tab: this channel's posts by section. Context: queue_sections,
 queue_filters, queue_status, counts, shell context.
 {% endcomment %}
-{% load analytics_extras %}
+{% load analytics_extras youtube_video_tags %}
 <div class="flex flex-wrap items-center gap-2 mb-5">
     <a href="{{ page_url }}?tab=queue"
        hx-get="{{ page_url }}?tab=queue&partial=1" hx-target="#channel-tab-area" hx-swap="outerHTML" hx-push-url="{{ page_url }}?tab=queue"
@@ -37,6 +37,9 @@ queue_filters, queue_status, counts, shell context.
                         {% if pp.effective_at %}{% if section.key == "upcoming" %}Goes out{% else %}Scheduled for{% endif %} {{ pp.effective_at|date:"D j M, H:i" }}{% else %}Not scheduled{% endif %}
                         · updated {{ pp.updated_at|timesince }} ago
                     </div>
+                    {% if account.platform == "youtube" %}{% youtube_video_state pp as yt %}{% if yt %}
+                    <div class="mt-1.5">{% include "partials/_youtube_video_state.html" with yt=yt %}</div>
+                    {% endif %}{% endif %}
                     {% if section.key == "failed" and pp.publish_error %}
                     <p class="mt-1.5 text-xs text-red-700 bg-red-50 rounded-lg px-2.5 py-1.5 line-clamp-3">{{ pp.publish_error }}</p>
                     {% endif %}
