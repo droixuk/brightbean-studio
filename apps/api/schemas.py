@@ -16,7 +16,7 @@ import uuid
 from typing import TYPE_CHECKING, Literal
 
 from ninja import Field, Schema
-from pydantic import field_serializer
+from pydantic import ConfigDict, field_serializer
 
 from providers import is_video_only, requires_media
 
@@ -145,6 +145,77 @@ class AccountsListResponse(Schema):
 PostAction = Literal["draft", "schedule"]
 
 
+class YouTubeLocalization(Schema):
+    """One language's translated title and description."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(..., min_length=1, max_length=100, description="Up to 100 characters; no < or >.")
+    description: str = Field("", description="Up to 5,000 bytes (UTF-8), not characters; no < or >.")
+
+
+class YouTubeSettings(Schema):
+    """YouTube settings of a post's YouTube account (stored in its ``platform_extra``).
+
+    The same rules as the composer's YouTube panel. On create, omitted and
+    ``null`` both mean "not set" (YouTube's default). On update, an omitted field
+    is left as it is and ``null`` unsets it. Language codes are YouTube's
+    i18nLanguages ids (``en-GB``, ``es``, ``de``, ``fr``, ``it``, ``ru``,
+    ``pt``, ``zh-CN``…; ``es-ES`` is not one) and are checked against YouTube's
+    list: one unknown code would fail the whole upload.
+
+    Settings changed after a video is on YouTube reach it only through
+    ``POST /posts/{id}/youtube/sync``; nothing is sent automatically.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    privacy_status: Literal["public", "unlisted", "private"] | None = Field(None, description="Default public.")
+    made_for_kids: bool | None = Field(None, description="Self-declared made for kids. Default false.")
+    tags: list[str] | None = Field(
+        None,
+        description=(
+            "At most 500 characters in all as YouTube counts them: commas between tags, and the two quotes "
+            "YouTube adds around a tag that contains a space, included."
+        ),
+    )
+    thumbnail_asset_id: uuid.UUID | None = Field(None, description="A JPEG or PNG MediaAsset in this workspace.")
+    category_id: str | None = Field(
+        None,
+        description='An assignable category id for the channel\'s region, e.g. "28" (Science & Technology). '
+        "Unset uploads as YouTube's default, 22 (People & Blogs).",
+    )
+    schedule_mode: Literal["upload_now"] | None = Field(
+        None,
+        description=(
+            "``upload_now``: upload as soon as the post is scheduled, private, and let YouTube publish it at "
+            "the scheduled time. null: BrightBean uploads at the scheduled time."
+        ),
+    )
+    contains_synthetic_media: bool | None = Field(None, description="Altered or synthetic content disclosure.")
+    has_paid_product_placement: bool | None = Field(
+        None, description="Paid promotion: true / false, or null for not declared (nothing is sent)."
+    )
+    notify_subscribers: bool | None = Field(None, description="Notify subscribers on publish. Default true.")
+    license: Literal["youtube", "creativeCommon"] | None = None
+    embeddable: bool | None = Field(None, description="Allow embedding. Default true.")
+    public_stats_viewable: bool | None = Field(
+        None, description="Extended stats public. Default true. The view count and likes stay public anyway."
+    )
+    recording_date: dt.date | None = None
+    default_language: str | None = Field(None, description="Language of the title and description.")
+    default_audio_language: str | None = Field(
+        None, description="Spoken language. Can't be changed through the API after upload."
+    )
+    localizations: dict[str, YouTubeLocalization] | None = Field(
+        None, description="Translated title/description per language. Needs ``default_language``."
+    )
+
+    def as_settings_data(self) -> dict:
+        """Only the fields the caller sent (explicit nulls included), JSON-native."""
+        return self.model_dump(mode="json", exclude_unset=True)
+
+
 class PlatformOverride(Schema):
     """Per-account override of the post's title/caption/first_comment.
 
@@ -239,6 +310,10 @@ class CreatePostRequest(Schema):
         max_length=128,
         description="Optional client-chosen retry key. Same key + same body → replay first response.",
     )
+    youtube: YouTubeSettings | None = Field(
+        None,
+        description="YouTube settings; only for a YouTube ``social_account_id``.",
+    )
 
 
 class UpdatePostRequest(Schema):
@@ -259,15 +334,142 @@ class UpdatePostRequest(Schema):
         None,
         description="Set a draft's suggested publish time (UTC). Sending null is a no-op (cannot clear via PATCH).",
     )
+    youtube: YouTubeSettings | None = Field(
+        None,
+        description=(
+            "Change the YouTube settings of the post's YouTube account: omitted fields stay, null unsets. "
+            "For a published post use POST /posts/{id}/youtube/sync instead."
+        ),
+    )
 
 
 class ScheduleRequest(Schema):
     scheduled_at: dt.datetime = Field(..., description="UTC timestamp at which the publisher should fire the post.")
 
 
+class YouTubeSyncRequest(Schema):
+    """Edit a post's YouTube video and push the edits (explicit; never automatic)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    youtube: YouTubeSettings | None = Field(
+        None, description="Settings to change first (omitted fields stay, null unsets). Saved unless dry_run."
+    )
+    title: str | None = Field(
+        None, max_length=100, description="New YouTube title (this account only): up to 100 characters, no < or >."
+    )
+    description: str | None = Field(
+        None, max_length=10_000, description="New YouTube description: up to 5,000 bytes (not characters), no < or >."
+    )
+    dry_run: bool = Field(
+        False, description="Compare with YouTube and report what would change; nothing is saved or sent (1 unit)."
+    )
+
+
+class YouTubeDeleteRequest(Schema):
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = Field(..., description="Must be true: deleting a YouTube video can't be undone.")
+
+
+class YouTubeSyncResult(Schema):
+    platform_post_id: uuid.UUID
+    video_id: str
+    changed: list[str] = Field(
+        default_factory=list,
+        description=(
+            "What differed and was sent (or would be, with dry_run): title, description, tags, category_id, "
+            "default_language, privacy_status, made_for_kids, contains_synthetic_media, license, embeddable, "
+            "public_stats_viewable, localizations.<lang>, recording_date, has_paid_product_placement, thumbnail."
+        ),
+    )
+    not_updatable: list[str] = Field(
+        default_factory=list, description="Different on YouTube but not changeable through the API after upload."
+    )
+    dry_run: bool = False
+
+
 # ---------------------------------------------------------------------------
 # /posts — read
 # ---------------------------------------------------------------------------
+
+
+class YouTubeSettingsResponse(Schema):
+    """A YouTube post's stored settings: every field of ``YouTubeSettings``, ``null`` when unset."""
+
+    privacy_status: str | None = None
+    made_for_kids: bool | None = None
+    tags: list[str] = Field(default_factory=list)
+    thumbnail_asset_id: str | None = None
+    category_id: str | None = None
+    schedule_mode: str | None = None
+    contains_synthetic_media: bool | None = None
+    has_paid_product_placement: bool | None = None
+    notify_subscribers: bool | None = None
+    license: str | None = None
+    embeddable: bool | None = None
+    public_stats_viewable: bool | None = None
+    recording_date: str | None = None
+    default_language: str | None = None
+    default_audio_language: str | None = None
+    localizations: dict[str, dict] | None = None
+
+
+class YouTubeLastAction(Schema):
+    action: str = Field("", description="``push``, ``unlist`` or ``delete``.")
+    at: str = Field("", description="ISO 8601 time of the action.")
+    changed: list[str] = Field(default_factory=list)
+    error: str = ""
+
+
+class YouTubeVideoInfo(Schema):
+    """What BrightBean knows about this post's video on YouTube."""
+
+    settings: YouTubeSettingsResponse
+    video_id: str = Field("", description="The YouTube video id, once uploaded (early with upload_now).")
+    video_url: str = ""
+    studio_url: str = Field("", description="https://studio.youtube.com/video/<id>/edit")
+    uploaded_for_publish_at: str | None = Field(
+        None, description="upload_now: the time YouTube will make the private video public (RFC 3339, UTC)."
+    )
+    deleted: bool = Field(False, description="The video was deleted from YouTube through BrightBean.")
+    thumbnail_status: str = Field("", description="``set``, ``pending`` (a Short, after processing), ``failed``.")
+    thumbnail_error: str = ""
+    last_action: YouTubeLastAction | None = None
+
+    @classmethod
+    def from_platform_post(cls, pp: PlatformPost) -> YouTubeVideoInfo:
+        from apps.composer.youtube_settings import api_settings
+        from apps.publisher import youtube_video
+
+        extra = pp.platform_extra or {}
+        settings = api_settings(extra)
+        settings["thumbnail_asset_id"] = str(settings["thumbnail_asset_id"]) if settings["thumbnail_asset_id"] else None
+        settings["category_id"] = str(settings["category_id"]) if settings["category_id"] else None
+        settings["recording_date"] = str(settings["recording_date"]) if settings["recording_date"] else None
+        vid = youtube_video.video_id(pp)
+        state = youtube_video.remote_state(pp)
+        thumb = state.get("thumbnail") or {}
+        last = state.get("last_action") or None
+        owner_ok = extra.get("publish_at_platform_post") == str(pp.id)
+        return cls(
+            settings=YouTubeSettingsResponse(**settings),
+            video_id=vid or "",
+            video_url=youtube_video.watch_url(vid),
+            studio_url=youtube_video.studio_url(vid),
+            uploaded_for_publish_at=(extra.get("uploaded_for_publish_at") or None) if owner_ok else None,
+            deleted=youtube_video.is_deleted(pp),
+            thumbnail_status=str(thumb.get("status") or ""),
+            thumbnail_error=str(thumb.get("error") or ""),
+            last_action=YouTubeLastAction(
+                action=str(last.get("action") or ""),
+                at=str(last.get("at") or ""),
+                changed=[str(c) for c in last.get("changed") or []],
+                error=str(last.get("error") or ""),
+            )
+            if isinstance(last, dict)
+            else None,
+        )
 
 
 class PlatformPostSummary(Schema):
@@ -279,6 +481,8 @@ class PlatformPostSummary(Schema):
     published_at: dt.datetime | None
     platform_post_id: str = ""
     publish_error: str = ""
+    permalink: str = Field("", description="The published post's public URL, when the platform gave one.")
+    youtube: YouTubeVideoInfo | None = Field(None, description="YouTube accounts only: settings and video state.")
 
     @field_serializer("scheduled_at", "published_at")
     def _serialize_dt(self, value: dt.datetime | None) -> str | None:
@@ -295,6 +499,8 @@ class PlatformPostSummary(Schema):
             published_at=pp.published_at,
             platform_post_id=pp.platform_post_id or "",
             publish_error=pp.publish_error or "",
+            permalink=pp.permalink or "",
+            youtube=YouTubeVideoInfo.from_platform_post(pp) if pp.social_account.platform == "youtube" else None,
         )
 
 
@@ -357,6 +563,11 @@ class PostResponse(Schema):
             created_at=post.created_at,
             updated_at=post.updated_at,
         )
+
+
+class YouTubeSyncResponse(Schema):
+    results: list[YouTubeSyncResult]
+    post: PostResponse
 
 
 # ---------------------------------------------------------------------------

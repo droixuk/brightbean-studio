@@ -38,6 +38,10 @@ from apps.api.schemas import (
     PostResponse,
     ScheduleRequest,
     UpdatePostRequest,
+    YouTubeDeleteRequest,
+    YouTubeSyncRequest,
+    YouTubeSyncResponse,
+    YouTubeSyncResult,
 )
 from apps.composer.models import Post
 from apps.composer.services import (
@@ -47,6 +51,7 @@ from apps.composer.services import (
     transition_platform_post,
     usable_media_types,
 )
+from apps.composer.youtube_settings import YouTubeSettingsError, title_description_errors, updated_settings
 from apps.social_accounts.models import SocialAccount
 
 router = Router(tags=["posts"])
@@ -185,6 +190,20 @@ def create(request, payload: CreatePostRequest):
             "first_comment": ov.first_comment,
         }
 
+    # YouTube settings: validated before the claim like the checks above, and
+    # stored with the row in create_post's transaction.
+    platform_extra = None
+    if payload.youtube is not None:
+        try:
+            platform_extra = updated_settings(
+                social_account,
+                {},
+                payload.youtube.as_settings_data(),
+                workspace=request.api_key.workspace,
+            )
+        except YouTubeSettingsError as exc:
+            raise HttpError(422, str(exc)) from exc
+
     # ---- Atomic claim-first idempotency. Three early-out branches
     # before we do *any* mutating work, so concurrent identical retries
     # can never both reach create_post:
@@ -256,6 +275,7 @@ def create(request, payload: CreatePostRequest):
             author=request.user if not request.user.is_anonymous else None,
             status="scheduled" if payload.action == "schedule" else "draft",
             platform_overrides=platform_overrides,
+            platform_extra=platform_extra,
         )
         body = _post_to_response(request, post)
         status_code = 201
@@ -353,7 +373,27 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
         if reason:
             raise HttpError(422, reason)
 
+    # YouTube settings, validated for every YouTube child before anything is
+    # written (same rules as the composer; see apps.composer.youtube_settings).
+    youtube_extras: dict = {}
+    if payload.youtube is not None:
+        youtube_children = [pp for pp in post.platform_posts.all() if pp.social_account.platform == "youtube"]
+        if not youtube_children:
+            raise HttpError(422, "youtube settings were sent, but this post has no YouTube account.")
+        data = payload.youtube.as_settings_data()
+        for pp in youtube_children:
+            try:
+                youtube_extras[pp.id] = (
+                    pp,
+                    updated_settings(pp.social_account, pp.platform_extra, data, workspace=post.workspace),
+                )
+            except YouTubeSettingsError as exc:
+                raise HttpError(422, str(exc)) from exc
+
     with transaction.atomic():
+        for pp, extra in youtube_extras.values():
+            pp.platform_extra = extra
+            pp.save(update_fields=["platform_extra", "updated_at"])
         update_fields: list[str] = []
         if payload.caption is not None:
             post.caption = payload.caption
@@ -402,6 +442,13 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             post.save(update_fields=[*update_fields, "updated_at"])
 
         sync_post_scheduled_at(post)
+
+    if youtube_extras:
+        # "upload now" switched on (or off) for a scheduled post starts (or
+        # stops) its early upload now rather than on the next sweep.
+        from apps.publisher.youtube_publish_at import request_sync
+
+        request_sync([pp for pp, _extra in youtube_extras.values()])
 
     post.refresh_from_db()
     log_audit_entry(request, action="post.update", target_id=post.id, status_code=200)
@@ -478,3 +525,153 @@ def cancel(request, post_id: uuid.UUID):
     post.refresh_from_db()
     log_audit_entry(request, action="post.cancel", target_id=post.id, status_code=200)
     return _post_to_response(request, post)
+
+
+# ---------------------------------------------------------------------------
+# YouTube: the uploaded video (DROIX)
+# ---------------------------------------------------------------------------
+
+
+def _youtube_children_with_video(post: Post) -> list:
+    from apps.publisher import youtube_video
+
+    children = [
+        pp
+        for pp in post.platform_posts.select_related("social_account", "post__author")
+        if pp.social_account.platform == "youtube"
+    ]
+    if not children:
+        raise HttpError(409, "This post has no YouTube account.")
+    with_video = [pp for pp in children if youtube_video.video_id(pp) and not youtube_video.is_deleted(pp)]
+    if not with_video:
+        raise HttpError(409, "This post has no video on YouTube.")
+    return with_video
+
+
+def _youtube_http_error(exc) -> HttpError:
+    """409 for a refusal before YouTube was asked, 502 when YouTube failed."""
+    return HttpError(409 if getattr(exc, "precondition", False) else 502, str(exc))
+
+
+@router.post(
+    "/{post_id}/youtube/sync",
+    response=YouTubeSyncResponse,
+    summary="Push the post's YouTube settings to its uploaded video",
+)
+def youtube_sync(request, post_id: uuid.UUID, payload: YouTubeSyncRequest):
+    """Send the title, description, tags, category, languages, translations, status
+    settings and thumbnail to the video with ``videos.update`` / ``thumbnails.set``,
+    and report what changed.
+
+    Explicit only: nothing reaches an uploaded video otherwise, because the team also
+    edits in YouTube Studio. Fields BrightBean doesn't hold are left alone, and
+    translations added in Studio are kept. ``youtube`` / ``title`` / ``description``
+    are applied first (and saved), which is how a published post's YouTube settings
+    change. ``dry_run`` compares only. Privacy is sent only once the post is
+    published: an upload_now video keeps YouTube's private + publish time until then.
+    Costs 1 unit (read) + 50 (update, when something differs) + 50 (thumbnail, when
+    it changed).
+    """
+    from django.db import transaction
+
+    from apps.publisher import youtube_video
+
+    enforce_http_rate_limits(request, is_write=True)
+    _require_perm(request, "create_posts")
+    if not payload.dry_run:
+        _require_perm(request, "publish_directly")
+    post = _get_workspace_post(request, post_id)
+    children = _youtube_children_with_video(post)
+
+    errors = title_description_errors(payload.title, payload.description)
+    if errors:
+        raise HttpError(422, "; ".join(errors))
+    data = payload.youtube.as_settings_data() if payload.youtube is not None else None
+    for pp in children:
+        if data is not None:
+            try:
+                pp.platform_extra = updated_settings(
+                    pp.social_account, pp.platform_extra, data, workspace=post.workspace
+                )
+            except YouTubeSettingsError as exc:
+                raise HttpError(422, str(exc)) from exc
+        youtube_video.stage_title_description(pp, title=payload.title, description=payload.description)
+
+    if not payload.dry_run and (data is not None or payload.title is not None or payload.description is not None):
+        with transaction.atomic():
+            for pp in children:
+                pp.save(
+                    update_fields=[
+                        "platform_extra",
+                        "platform_specific_title",
+                        "platform_specific_caption",
+                        "updated_at",
+                    ]
+                )
+
+    results = []
+    for pp in children:
+        try:
+            outcome = youtube_video.push_changes(pp, user=_acting_user(request), dry_run=payload.dry_run)
+        except youtube_video.YouTubeVideoError as exc:
+            raise _youtube_http_error(exc) from exc
+        results.append(YouTubeSyncResult(platform_post_id=pp.id, **outcome.as_dict()))
+
+    post.refresh_from_db()
+    log_audit_entry(request, action="post.youtube.sync", target_id=post.id, status_code=200)
+    return YouTubeSyncResponse(results=results, post=_post_to_response(request, post))
+
+
+@router.post("/{post_id}/youtube/unlist", response=PostResponse, summary="Make the post's YouTube video unlisted")
+def youtube_unlist(request, post_id: uuid.UUID):
+    """``videos.update`` status: privacy becomes unlisted (published videos only).
+
+    The post's stored privacy becomes unlisted too, so a later sync keeps it.
+    """
+    from apps.publisher import youtube_video
+
+    enforce_http_rate_limits(request, is_write=True)
+    _require_perm(request, "create_posts")
+    _require_perm(request, "publish_directly")
+    post = _get_workspace_post(request, post_id)
+    for pp in _youtube_children_with_video(post):
+        try:
+            youtube_video.unlist_video(pp, user=_acting_user(request))
+        except youtube_video.YouTubeVideoError as exc:
+            raise _youtube_http_error(exc) from exc
+    post.refresh_from_db()
+    log_audit_entry(request, action="post.youtube.unlist", target_id=post.id, status_code=200)
+    return _post_to_response(request, post)
+
+
+@router.post("/{post_id}/youtube/delete", response=PostResponse, summary="Delete the post's video from YouTube")
+def youtube_delete(request, post_id: uuid.UUID, payload: YouTubeDeleteRequest):
+    """``videos.delete``. Needs ``{"confirm": true}``; can't be undone.
+
+    The post stays in BrightBean as the record (``youtube.deleted`` is true). A
+    scheduled post must be cancelled first.
+    """
+    from apps.publisher import youtube_video
+
+    enforce_http_rate_limits(request, is_write=True)
+    _require_perm(request, "create_posts")
+    _require_perm(request, "publish_directly")
+    if not payload.confirm:
+        raise HttpError(422, 'Deleting a YouTube video needs {"confirm": true}.')
+    post = _get_workspace_post(request, post_id)
+    for pp in _youtube_children_with_video(post):
+        try:
+            youtube_video.delete_video(pp, user=_acting_user(request))
+        except youtube_video.YouTubeVideoError as exc:
+            raise _youtube_http_error(exc) from exc
+    post.refresh_from_db()
+    log_audit_entry(request, action="post.youtube.delete", target_id=post.id, status_code=200)
+    return _post_to_response(request, post)
+
+
+def _acting_user(request):
+    user = getattr(request, "user", None)
+    if user is not None and not getattr(user, "is_anonymous", True):
+        return user
+    api_key = getattr(request, "api_key", None)
+    return getattr(api_key, "issued_by", None) if api_key is not None else None

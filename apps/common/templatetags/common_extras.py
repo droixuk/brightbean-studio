@@ -23,6 +23,24 @@ def invite_lapsed(context):
     return has_lapsed_invite(context.get("request"))
 
 
+@register.filter
+def template_exists(name):
+    """Whether the template ``name`` can be loaded, for an optional ``{% include %}``.
+
+    ``{% if "x.html"|template_exists %}{% include "x.html" %}{% endif %}`` lets a
+    page include a partial another branch provides, without failing while it
+    doesn't exist yet.
+    """
+    from django.template import TemplateDoesNotExist
+    from django.template.loader import get_template
+
+    try:
+        get_template(str(name))
+    except TemplateDoesNotExist:
+        return False
+    return True
+
+
 @register.filter(is_safe=True)
 def json_attr(value):
     """Serialize a Python value as a JSON literal safe to embed inside an

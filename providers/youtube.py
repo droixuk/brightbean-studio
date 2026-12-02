@@ -108,6 +108,214 @@ _WRITABLE_VIDEO_STATUS_KEYS = (
     "containsSyntheticMedia",
 )
 
+# The snippet fields a read-modify-write sends back. ``videos.update`` lists
+# title, description, tags, categoryId and defaultLanguage as modifiable;
+# ``defaultAudioLanguage`` is not, and is echoed unchanged so it can't be lost.
+_SNIPPET_ROUND_TRIP_KEYS = ("title", "description", "tags", "categoryId", "defaultLanguage", "defaultAudioLanguage")
+
+# Limits from the ``videos`` resource reference: a title is at most 100
+# characters, a description (and each localized one) at most 5,000 *bytes*,
+# neither may contain ``<`` or ``>``, and the tag list is at most 500
+# characters counting the commas between tags and the quotation marks YouTube
+# puts around a tag that contains a space.
+TITLE_MAX_CHARS = 100
+DESCRIPTION_MAX_BYTES = 5000
+TAGS_MAX_CHARS = 500
+
+VALID_PRIVACY_STATUSES = ("public", "unlisted", "private")
+VALID_LICENSES = ("youtube", "creativeCommon")
+
+# YouTube's default for an upload that names no category ("People & Blogs").
+DEFAULT_CATEGORY_ID = "22"
+
+_RECORDING_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def strip_angle_brackets(text) -> str:
+    """``text`` without ``<`` and ``>``, which YouTube refuses in titles and descriptions."""
+    return str(text or "").replace("<", "").replace(">", "")
+
+
+def truncate_utf8(text: str, max_bytes: int) -> str:
+    """``text`` cut to at most ``max_bytes`` UTF-8 bytes, never mid-character."""
+    encoded = (text or "").encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text or ""
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def youtube_title(text) -> str:
+    """A title YouTube accepts: no ``<``/``>``, at most 100 characters."""
+    return strip_angle_brackets(text).strip()[:TITLE_MAX_CHARS]
+
+
+def youtube_description(text) -> str:
+    """A description YouTube accepts: no ``<``/``>``, at most 5,000 UTF-8 bytes."""
+    return truncate_utf8(strip_angle_brackets(text), DESCRIPTION_MAX_BYTES)
+
+
+def youtube_tag_cost(tag: str) -> int:
+    """Characters one tag spends of the 500: its length, plus 2 quotes if it has a space."""
+    return len(tag) + (2 if any(ch.isspace() for ch in tag) else 0)
+
+
+def youtube_tags_length(tags) -> int:
+    """How YouTube counts a tag list against its 500-character limit."""
+    tags = [str(t) for t in tags or []]
+    return sum(youtube_tag_cost(t) for t in tags) + max(0, len(tags) - 1)
+
+
+def fit_youtube_tags(tags, *, max_tag_chars: int | None = None) -> list[str]:
+    """Clean, de-duplicate and cut a tag list to what YouTube accepts.
+
+    Tags are kept in order until the next one would take the list past 500
+    characters (as :func:`youtube_tags_length` counts them); the rest are
+    dropped, because one over-long list fails the whole upload with
+    ``invalidTags``.
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    total = 0
+    for raw in tags or []:
+        tag = strip_angle_brackets(raw).strip()
+        if max_tag_chars:
+            tag = tag[:max_tag_chars].strip()
+        if not tag or tag in seen:
+            continue
+        cost = youtube_tag_cost(tag) + (1 if out else 0)
+        if total + cost > TAGS_MAX_CHARS:
+            break
+        seen.add(tag)
+        out.append(tag)
+        total += cost
+    return out
+
+
+def youtube_recording_date(value) -> str:
+    """``recordingDetails.recordingDate`` for a ``YYYY-MM-DD`` date, or ""."""
+    value = str(value or "").strip()[:10]
+    if not _RECORDING_DATE_RE.match(value):
+        return ""
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return f"{value}T00:00:00Z"
+
+
+def youtube_localizations(localizations, *, default_language: str) -> dict:
+    """The ``localizations`` map YouTube accepts, from ``{lang: {title, description}}``.
+
+    A language without a title, or equal to the video's default language, is
+    left out (YouTube takes the default language's text from the snippet).
+    """
+    out: dict = {}
+    for lang, loc in (localizations or {}).items():
+        if not isinstance(loc, dict) or lang == default_language:
+            continue
+        title = youtube_title(loc.get("title"))
+        if not title:
+            continue
+        out[str(lang)] = {"title": title, "description": youtube_description(loc.get("description"))}
+    return out
+
+
+def build_video_resource(extra: Mapping, *, title: str, description: str, publish_at: str = "") -> tuple:
+    """The ``videos.insert`` body, its ``part`` list and extra query parameters.
+
+    ``extra`` is the post's YouTube settings (``platform_extra``). Optional
+    settings are sent only when set, so a post that never uses one keeps
+    YouTube's own default for it:
+
+    - ``category_id`` (else ``DEFAULT_CATEGORY_ID``)
+    - ``contains_synthetic_media``: the "altered or synthetic content" disclosure
+    - ``has_paid_product_placement``: paid promotion. Since 2026-11-16 YouTube
+      reads a missing value as "not declared", not "no"
+    - ``license``, ``embeddable``, ``public_stats_viewable``
+    - ``recording_date`` (``YYYY-MM-DD``)
+    - ``default_language`` / ``default_audio_language``: i18nLanguages ids
+    - ``localizations``: ``{lang: {"title", "description"}}``, only alongside
+      ``default_language``
+    - ``notify_subscribers``: ``False`` turns off the subscriber notification
+    """
+    privacy_status = extra.get("privacy_status") or "public"
+    if privacy_status not in VALID_PRIVACY_STATUSES:
+        privacy_status = "public"
+    # YouTube only accepts publishAt on a private video, so it overrides the
+    # privacy the post asked for.
+    if publish_at:
+        privacy_status = "private"
+
+    snippet: dict = {
+        "title": youtube_title(title),
+        "description": youtube_description(description),
+        "tags": fit_youtube_tags(extra.get("tags") or []),
+        "categoryId": str(extra.get("category_id") or DEFAULT_CATEGORY_ID),
+    }
+    status: dict = {
+        "privacyStatus": privacy_status,
+        "selfDeclaredMadeForKids": bool(extra.get("self_declared_made_for_kids", False)),
+    }
+    metadata: dict = {"snippet": snippet, "status": status}
+    parts = ["snippet", "status"]
+    params: dict = {}
+
+    if publish_at:
+        status["publishAt"] = publish_at
+    if extra.get("contains_synthetic_media") is not None:
+        status["containsSyntheticMedia"] = bool(extra["contains_synthetic_media"])
+    if extra.get("license") in VALID_LICENSES:
+        status["license"] = extra["license"]
+    if extra.get("embeddable") is not None:
+        status["embeddable"] = bool(extra["embeddable"])
+    if extra.get("public_stats_viewable") is not None:
+        status["publicStatsViewable"] = bool(extra["public_stats_viewable"])
+
+    default_language = str(extra.get("default_language") or "").strip()
+    if default_language:
+        snippet["defaultLanguage"] = default_language
+    default_audio_language = str(extra.get("default_audio_language") or "").strip()
+    if default_audio_language:
+        snippet["defaultAudioLanguage"] = default_audio_language
+    localizations = youtube_localizations(extra.get("localizations"), default_language=default_language)
+    if localizations and default_language:
+        metadata["localizations"] = localizations
+        parts.append("localizations")
+
+    if extra.get("has_paid_product_placement") is not None:
+        metadata["paidProductPlacementDetails"] = {"hasPaidProductPlacement": bool(extra["has_paid_product_placement"])}
+        parts.append("paidProductPlacementDetails")
+
+    recording_date = youtube_recording_date(extra.get("recording_date"))
+    if recording_date:
+        metadata["recordingDetails"] = {"recordingDate": recording_date}
+        parts.append("recordingDetails")
+
+    if extra.get("notify_subscribers") is False:
+        params["notifySubscribers"] = "false"
+    return metadata, parts, params
+
+
+def thumbnail_error_message(exc: Exception) -> str:
+    """A sentence for the team about a failed ``thumbnails.set``, free of response bodies."""
+    if isinstance(exc, QuotaExceededError):
+        return "YouTube's daily API quota ran out before the custom thumbnail could be set."
+    if isinstance(exc, TokenExpiredError):
+        return "YouTube rejected the channel's access token; reconnect the channel, then set the thumbnail again."
+    if isinstance(exc, OSError):
+        return "The thumbnail image couldn't be read from the media library."
+    status_code = getattr(exc, "status_code", None)
+    if status_code == 403:
+        return (
+            "YouTube refused the custom thumbnail. The channel may not be allowed custom thumbnails yet "
+            "(it needs to be verified in YouTube Studio)."
+        )
+    if status_code in (400, 413):
+        return "YouTube refused the thumbnail image. It must be a JPEG or PNG under 50 MB."
+    if status_code:
+        return f"YouTube couldn't set the custom thumbnail (HTTP {status_code})."
+    return "YouTube couldn't set the custom thumbnail."
+
 
 def youtube_publish_at(value) -> str:
     """``value`` as the RFC 3339 UTC timestamp YouTube's ``publishAt`` takes, or "".
@@ -366,70 +574,20 @@ class YouTubeProvider(SocialProvider):
         if content.post_type == PostType.SHORT and "#Shorts" not in title:
             title = f"{title} #Shorts".strip()
 
-        privacy_status = content.extra.get("privacy_status", "public")
         # "Upload now, go public later": YouTube's own scheduling. The video is
-        # uploaded private and YouTube itself makes it public at ``publishAt``,
-        # which it only accepts on a private video — so it overrides whatever
-        # privacy the post asked for. Set by the engine, never by the composer.
+        # uploaded private and YouTube itself makes it public at ``publishAt``.
+        # Set by the engine, never by the composer.
         publish_at = youtube_publish_at(content.extra.get("publish_at"))
-        if publish_at:
-            privacy_status = "private"
-        made_for_kids = content.extra.get("self_declared_made_for_kids", False)
-        category_id = content.extra.get("category_id", "22")  # 22 = People & Blogs
-        tags = content.extra.get("tags", [])
-
-        metadata = {
-            "snippet": {
-                "title": title[:100],
-                "description": description[: self.max_caption_length],
-                "tags": tags,
-                "categoryId": category_id,
-            },
-            "status": {
-                "privacyStatus": privacy_status,
-                "selfDeclaredMadeForKids": made_for_kids,
-            },
-        }
-
-        # Optional YouTube-only settings from platform_extra, sent only when
-        # set so posts that never use them keep YouTube's defaults:
-        # - contains_synthetic_media: the "altered or synthetic content"
-        #   disclosure (e.g. a realistic AI voiceover).
-        # - default_language / default_audio_language: BCP-47 codes for the
-        #   title/description and the spoken audio (YouTube needs the audio
-        #   language before extra audio tracks can be added).
-        # - localizations: {lang: {"title", "description"}} translated
-        #   metadata; YouTube only accepts it alongside defaultLanguage.
-        if publish_at:
-            metadata["status"]["publishAt"] = publish_at
-        synthetic = content.extra.get("contains_synthetic_media")
-        if synthetic is not None:
-            metadata["status"]["containsSyntheticMedia"] = bool(synthetic)
-        default_language = (content.extra.get("default_language") or "").strip()
-        if default_language:
-            metadata["snippet"]["defaultLanguage"] = default_language
-        default_audio_language = (content.extra.get("default_audio_language") or "").strip()
-        if default_audio_language:
-            metadata["snippet"]["defaultAudioLanguage"] = default_audio_language
-        parts = "snippet,status"
-        localizations = {
-            lang: {
-                "title": (loc.get("title") or "")[:100],
-                "description": (loc.get("description") or "")[: self.max_caption_length],
-            }
-            for lang, loc in (content.extra.get("localizations") or {}).items()
-            if isinstance(loc, dict) and (loc.get("title") or "").strip() and lang != default_language
-        }
-        if localizations and default_language:
-            metadata["localizations"] = localizations
-            parts += ",localizations"
+        metadata, parts, extra_params = build_video_resource(
+            content.extra, title=title, description=description, publish_at=publish_at
+        )
 
         # Step 1: Initiate resumable upload
         init_resp = self._request(
             "POST",
             f"{UPLOAD_BASE}/videos",
             access_token=access_token,
-            params={"uploadType": "resumable", "part": parts},
+            params={"uploadType": "resumable", "part": ",".join(parts), **extra_params},
             json=metadata,
         )
         upload_uri = init_resp.headers.get("Location")
@@ -460,36 +618,29 @@ class YouTubeProvider(SocialProvider):
             upload_body = upload_resp.json()
             video_id = upload_body.get("id", "")
 
-            # Step 3 (optional): upload custom thumbnail
+            # Step 3 (optional): the custom thumbnail. Its outcome goes back to
+            # the engine as ``youtube_thumbnail`` (never the resource itself —
+            # persisting that copies it into composer settings, clones and
+            # history), so a failure reaches the team instead of only a log.
+            # A Short's thumbnail only takes once YouTube has processed the
+            # video (2026-11-03), so the engine asks for it to be deferred.
+            extra: dict = {}
             thumbnail_path = content.extra.get("thumbnail_file")
             if video_id and thumbnail_path:
-                try:
-                    with open(thumbnail_path, "rb") as tf:
-                        thumb_data = tf.read()
-                    # Guess content type from extension
-                    ext = thumbnail_path.lower().rsplit(".", 1)[-1]
-                    thumb_ct = "image/png" if ext == "png" else "image/jpeg"
-                    self._request(
-                        "POST",
-                        f"{UPLOAD_BASE}/thumbnails/set",
-                        access_token=access_token,
-                        params={"videoId": video_id, "uploadType": "media"},
-                        headers={
-                            "Content-Type": thumb_ct,
-                            "Content-Length": str(len(thumb_data)),
-                        },
-                        data=thumb_data,
-                        timeout=60.0,
-                    )
-                except Exception:
-                    logger.exception("Custom thumbnail upload failed for video %s", video_id)
+                if content.extra.get("defer_thumbnail") or content.post_type == PostType.SHORT:
+                    extra["youtube_thumbnail"] = {"status": "pending"}
+                else:
+                    try:
+                        self.set_thumbnail(access_token, video_id, thumbnail_path)
+                        extra["youtube_thumbnail"] = {"status": "set"}
+                    except Exception as exc:
+                        logger.warning("Custom thumbnail upload failed for video %s: %s", video_id, exc)
+                        extra["youtube_thumbnail"] = {"status": "failed", "error": thumbnail_error_message(exc)}
 
             return PublishResult(
                 platform_post_id=video_id,
                 url=f"https://www.youtube.com/watch?v={video_id}" if video_id else None,
-                # The ID above is sufficient. Persisting the resource here
-                # also copies it into composer settings, clones and history.
-                extra={},
+                extra=extra,
             )
 
         raise PublishError(
@@ -550,6 +701,256 @@ class YouTubeProvider(SocialProvider):
             json={"id": video_id, "status": status},
         )
         return (self._safe_json(resp) or {}).get("status") or status
+
+    # ------------------------------------------------------------------
+    # Editing an uploaded video (DROIX)
+    # ------------------------------------------------------------------
+
+    def set_thumbnail(self, access_token: str, video_id: str, path: str) -> None:
+        """``thumbnails.set`` (50 units) from a JPEG or PNG file."""
+        with open(path, "rb") as tf:
+            thumb_data = tf.read()
+        ext = path.lower().rsplit(".", 1)[-1]
+        thumb_ct = "image/png" if ext == "png" else "image/jpeg"
+        self._request(
+            "POST",
+            f"{UPLOAD_BASE}/thumbnails/set",
+            access_token=access_token,
+            params={"videoId": video_id, "uploadType": "media"},
+            headers={"Content-Type": thumb_ct, "Content-Length": str(len(thumb_data))},
+            data=thumb_data,
+            timeout=60.0,
+        )
+
+    def get_video(self, access_token: str, video_id: str, parts: str) -> dict:
+        """One of the channel's videos with ``parts`` (``videos.list``, 1 unit).
+
+        Raises :class:`PublishError` when YouTube no longer has the video.
+        """
+        resp = self._request(
+            "GET",
+            f"{API_BASE}/videos",
+            access_token=access_token,
+            params={"part": parts, "id": video_id},
+        )
+        items = (self._safe_json(resp) or {}).get("items") or []
+        if not items:
+            raise PublishError(
+                f"YouTube video {video_id} was not found",
+                platform=self.platform_name,
+                retryable=False,
+            )
+        return items[0]
+
+    def video_processed(self, access_token: str, video_id: str) -> str:
+        """``"succeeded"``, ``"processing"`` or ``"failed"`` for an uploaded video (1 unit)."""
+        item = self.get_video(access_token, video_id, "status,processingDetails")
+        processing = ((item.get("processingDetails") or {}).get("processingStatus") or "").lower()
+        upload = ((item.get("status") or {}).get("uploadStatus") or "").lower()
+        if processing == "succeeded" or upload == "processed":
+            return "succeeded"
+        if processing in ("failed", "terminated") or upload in ("failed", "rejected", "deleted"):
+            return "failed"
+        return "processing"
+
+    def update_video(self, access_token: str, video_id: str, desired: Mapping, *, dry_run: bool = False) -> dict:
+        """Bring an uploaded video in line with ``desired``; return what differed.
+
+        ``desired`` holds only what BrightBean manages, in YouTube's names:
+        ``snippet`` (``title``, ``description``, ``tags``, ``categoryId``,
+        ``defaultLanguage``, ``defaultAudioLanguage``), ``status`` (any of
+        ``_WRITABLE_VIDEO_STATUS_KEYS``), ``localizations``
+        (``{lang: {title, description}}``), ``recordingDate`` and
+        ``hasPaidProductPlacement``. A key left out is left as it is on YouTube.
+
+        ``videos.update`` deletes a mutable property the request leaves out, so
+        the video is read first (``videos.list``, 1 unit) and every touched part
+        is sent back whole with only the differences applied; snippet updates
+        always carry ``categoryId``. Translations are merged, never replaced: a
+        language added in YouTube Studio stays. Nothing is written when nothing
+        differs, and nothing at all with ``dry_run`` (50 units otherwise).
+
+        Returns ``{"changed": [field, ...], "not_updatable": [field, ...]}``.
+        ``defaultAudioLanguage`` can't be changed after upload through the API,
+        so a difference there is reported, not sent.
+        """
+        parts_read = "snippet,status,localizations,recordingDetails,paidProductPlacementDetails"
+        current = self.get_video(access_token, video_id, parts_read)
+        changed: list[str] = []
+        not_updatable: list[str] = []
+        body: dict = {"id": video_id}
+        send_parts: list[str] = []
+
+        # snippet ---------------------------------------------------------
+        cur_snippet = current.get("snippet") or {}
+        want_snippet = dict(desired.get("snippet") or {})
+        snippet = {key: cur_snippet[key] for key in _SNIPPET_ROUND_TRIP_KEYS if cur_snippet.get(key) not in (None, "")}
+        snippet.setdefault("title", "")
+        snippet.setdefault("categoryId", DEFAULT_CATEGORY_ID)
+        if "tags" not in snippet:
+            snippet["tags"] = []
+        snippet_changed = False
+        for key in ("title", "description", "tags", "categoryId", "defaultLanguage"):
+            if key not in want_snippet:
+                continue
+            new = want_snippet[key]
+            if key == "tags":
+                new = list(new or [])
+                old = list(cur_snippet.get("tags") or [])
+            else:
+                new = str(new or "")
+                old = str(cur_snippet.get(key) or "")
+            if key == "defaultLanguage" and not new:
+                continue  # never clear it: translations depend on it
+            if new != old:
+                snippet[key] = new
+                changed.append({"categoryId": "category_id", "defaultLanguage": "default_language"}.get(key, key))
+                snippet_changed = True
+        want_audio = str(want_snippet.get("defaultAudioLanguage") or "")
+        if want_audio and want_audio != str(cur_snippet.get("defaultAudioLanguage") or ""):
+            not_updatable.append("default_audio_language")
+        if snippet_changed:
+            body["snippet"] = snippet
+            send_parts.append("snippet")
+
+        # status ----------------------------------------------------------
+        cur_status = current.get("status") or {}
+        want_status = dict(desired.get("status") or {})
+        status = {key: cur_status[key] for key in _WRITABLE_VIDEO_STATUS_KEYS if key in cur_status}
+        status_changed = False
+        names = {
+            "privacyStatus": "privacy_status",
+            "embeddable": "embeddable",
+            "license": "license",
+            "publicStatsViewable": "public_stats_viewable",
+            "selfDeclaredMadeForKids": "made_for_kids",
+            "containsSyntheticMedia": "contains_synthetic_media",
+        }
+        for key, name in names.items():
+            if key not in want_status or want_status[key] is None:
+                continue
+            new = want_status[key]
+            if key in cur_status and cur_status.get(key) == new:
+                continue
+            if key not in cur_status and new is False and key in ("selfDeclaredMadeForKids", "containsSyntheticMedia"):
+                # Absent reads as "no" for these two; restating it changes nothing.
+                continue
+            status[key] = new
+            changed.append(name)
+            status_changed = True
+        if status.get("privacyStatus") != "private":
+            # YouTube only keeps publishAt on a private video.
+            status.pop("publishAt", None)
+        if status_changed:
+            body["status"] = status
+            send_parts.append("status")
+
+        # localizations ---------------------------------------------------
+        want_locs = desired.get("localizations") or {}
+        if want_locs:
+            cur_locs = current.get("localizations") or {}
+            default_language = str(
+                (body.get("snippet") or {}).get("defaultLanguage") or cur_snippet.get("defaultLanguage") or ""
+            )
+            if not default_language:
+                not_updatable.append("localizations")
+            else:
+                merged = {lang: dict(loc) for lang, loc in cur_locs.items() if isinstance(loc, dict)}
+                locs_changed = False
+                for lang, loc in want_locs.items():
+                    if lang == default_language:
+                        continue
+                    new = {"title": loc.get("title") or "", "description": loc.get("description") or ""}
+                    old = cur_locs.get(lang) or {}
+                    if new != {"title": old.get("title") or "", "description": old.get("description") or ""}:
+                        merged[lang] = new
+                        changed.append(f"localizations.{lang}")
+                        locs_changed = True
+                if locs_changed:
+                    body["localizations"] = merged
+                    send_parts.append("localizations")
+
+        # recordingDetails --------------------------------------------------
+        want_date = desired.get("recordingDate") or ""
+        if want_date:
+            cur_date = str((current.get("recordingDetails") or {}).get("recordingDate") or "")
+            if cur_date[:10] != want_date[:10]:
+                body["recordingDetails"] = {"recordingDate": want_date}
+                send_parts.append("recordingDetails")
+                changed.append("recording_date")
+
+        # paidProductPlacementDetails ---------------------------------------
+        want_paid = desired.get("hasPaidProductPlacement")
+        if want_paid is not None:
+            cur_paid = (current.get("paidProductPlacementDetails") or {}).get("hasPaidProductPlacement")
+            if cur_paid is None or bool(cur_paid) != bool(want_paid):
+                body["paidProductPlacementDetails"] = {"hasPaidProductPlacement": bool(want_paid)}
+                send_parts.append("paidProductPlacementDetails")
+                changed.append("has_paid_product_placement")
+
+        if send_parts and not dry_run:
+            self._request(
+                "PUT",
+                f"{API_BASE}/videos",
+                access_token=access_token,
+                params={"part": ",".join(send_parts)},
+                json=body,
+            )
+        return {"changed": changed, "not_updatable": not_updatable}
+
+    def delete_video(self, access_token: str, video_id: str) -> None:
+        """``videos.delete`` (50 units). A video YouTube no longer has counts as deleted."""
+        try:
+            self._request("DELETE", f"{API_BASE}/videos", access_token=access_token, params={"id": video_id})
+        except APIError as exc:
+            if exc.status_code != 404:
+                raise
+
+    # ------------------------------------------------------------------
+    # Composer options (DROIX): categories and languages
+    # ------------------------------------------------------------------
+
+    def list_video_categories(self, access_token: str, *, region_code: str = "US", hl: str = "en_GB") -> list[dict]:
+        """Assignable categories for ``region_code`` (``videoCategories.list``, 1 unit)."""
+        body = self._request(
+            "GET",
+            f"{API_BASE}/videoCategories",
+            access_token=access_token,
+            params={"part": "snippet", "regionCode": region_code or "US", "hl": hl},
+        ).json()
+        out = []
+        for item in body.get("items") or []:
+            snippet = item.get("snippet") or {}
+            if item.get("id") and snippet.get("assignable"):
+                out.append({"id": str(item["id"]), "title": html.unescape(snippet.get("title") or "")})
+        return out
+
+    def list_i18n_languages(self, access_token: str, *, hl: str = "en_GB") -> list[dict]:
+        """YouTube's language ids and names (``i18nLanguages.list``, 1 unit)."""
+        body = self._request(
+            "GET",
+            f"{API_BASE}/i18nLanguages",
+            access_token=access_token,
+            params={"part": "snippet", "hl": hl},
+        ).json()
+        out = []
+        for item in body.get("items") or []:
+            snippet = item.get("snippet") or {}
+            code = snippet.get("hl") or item.get("id")
+            if code:
+                out.append({"id": str(code), "name": html.unescape(snippet.get("name") or str(code))})
+        return out
+
+    def get_channel_country(self, access_token: str, channel_id: str) -> str:
+        """The channel's country (``snippet.country``), or "" when unset (1 unit)."""
+        params = {"part": "snippet"}
+        if channel_id:
+            params["id"] = channel_id
+        else:
+            params["mine"] = "true"
+        body = self._request("GET", f"{API_BASE}/channels", access_token=access_token, params=params).json()
+        items = body.get("items") or []
+        return str(((items[0].get("snippet") or {}).get("country") or "") if items else "").upper()
 
     # ------------------------------------------------------------------
     # Comments

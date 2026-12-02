@@ -53,7 +53,7 @@ from providers import VIDEO_POST_TYPES, get_provider
 from providers.exceptions import ProviderError, PublishError, RateLimitError
 from providers.types import PostType, PublishContent, PublishState
 
-from . import youtube_publish_at
+from . import youtube_publish_at, youtube_video
 from .models import PublishLog, RateLimitState
 
 logger = logging.getLogger(__name__)
@@ -699,6 +699,9 @@ class PublishEngine:
                 )
                 self._update_rate_limit(account, result)
 
+                if result.get("youtube_thumbnail"):
+                    youtube_video.after_upload(platform_post, result["youtube_thumbnail"])
+
                 return result
             else:
                 error_msg = result.get("error", "Unknown publish error")
@@ -783,6 +786,8 @@ class PublishEngine:
             return False
         # Recorded first: it is the only thing that stops a second upload.
         youtube_publish_at.record_state(platform_post, video_id=video_id, publish_at=publish_at, set_handle=True)
+        if result.get("youtube_thumbnail"):
+            youtube_video.after_upload(platform_post, result["youtube_thumbnail"])
         logger.info("Uploaded PlatformPost %s to YouTube as %s, public at %s", platform_post.id, video_id, publish_at)
         try:
             PublishLog.objects.create(
@@ -942,6 +947,7 @@ class PublishEngine:
 
         first_media_type = None
         primary_video_duration = None
+        primary_video_asset = None
         usable_attachments = 0
         app_url = getattr(settings, "APP_URL", "").rstrip("/")
         try:
@@ -957,6 +963,8 @@ class PublishEngine:
                 # platform max-duration limits (e.g. TikTok max_video_post_duration_sec).
                 if primary_video_duration is None and asset.media_type == "video":
                     primary_video_duration = asset.duration or None
+                if primary_video_asset is None and asset.media_type == "video":
+                    primary_video_asset = asset
 
                 # Collect the public/presigned URL for this asset
                 url = asset.file.url
@@ -1012,6 +1020,17 @@ class PublishEngine:
                         extra["thumbnail_file"] = tmp.name
                 except MediaAsset.DoesNotExist:
                     logger.warning("Thumbnail asset %s not found", thumb_asset_id)
+            # A YouTube Short's thumbnail only takes once YouTube has processed
+            # the video, so the provider leaves it to a follow-up task (DROIX).
+            if (
+                platform == "youtube"
+                and extra.get("thumbnail_file")
+                and primary_video_asset is not None
+                and youtube_video.likely_short(
+                    primary_video_asset.width, primary_video_asset.height, primary_video_asset.duration
+                )
+            ):
+                extra["defer_thumbnail"] = True
 
             # Resolve cover_image_asset_id → temp file (Pinterest video pins)
             cover_asset_id = extra.pop("cover_image_asset_id", None)
@@ -1065,14 +1084,23 @@ class PublishEngine:
                 len(media_files),
             )
             result = provider.publish_post(access_token, content)
+            response = result.extra
+            youtube_thumbnail = None
+            if platform == "youtube" and isinstance(response, dict) and "youtube_thumbnail" in response:
+                # The thumbnail's outcome is recorded by youtube_video.after_upload,
+                # not merged into platform_extra as if it were a setting.
+                response = dict(response)
+                youtube_thumbnail = dict(response.pop("youtube_thumbnail") or {})
+                youtube_thumbnail["asset_id"] = str(thumb_asset_id or "")
             return {
                 "success": True,
                 "platform_post_id": result.platform_post_id,
                 "url": result.url,
-                "response": result.extra,
+                "response": response,
                 # True when platform_post_id is a handle for work still in
                 # progress rather than a published post's id.
                 "async_publish": provider.publish_is_async,
+                "youtube_thumbnail": youtube_thumbnail,
             }
         finally:
             # Per-child temp files (thumbnail, cover) are ours either way. The

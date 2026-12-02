@@ -28,6 +28,8 @@ from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
 from apps.composer.models import PlatformPost, Post
 from apps.composer.services import create_post, transition_platform_post
+from apps.composer.youtube_settings import YouTubeSettingsError, title_description_errors, updated_settings
+from apps.composer.youtube_settings import json_schema as youtube_settings_json_schema
 from apps.inbox.models import InboxMessage, InboxReply
 from apps.inbox.services import (
     ReplyStateError,
@@ -174,6 +176,16 @@ def _get_post_for_key(api_key, post_id_str: str) -> Post:
         raise JsonRpcError(INVALID_PARAMS, "Post not found") from exc
 
 
+def _youtube_extra_for_new_post(args: dict, sa: SocialAccount, workspace) -> dict | None:
+    """The validated ``youtube`` argument as the new row's ``platform_extra`` (REST parity)."""
+    if args.get("youtube") is None:
+        return None
+    try:
+        return updated_settings(sa, {}, args["youtube"], workspace=workspace)
+    except YouTubeSettingsError as exc:
+        raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+
 def _parse_iso_datetime(value: Any, field_name: str) -> datetime:
     if not isinstance(value, str):
         raise JsonRpcError(INVALID_PARAMS, f"{field_name} must be a string")
@@ -237,6 +249,7 @@ def _create_draft(args: dict, context: dict[str, Any]) -> dict:
     proposed_publish_at = None
     if args.get("proposed_publish_at") is not None:
         proposed_publish_at = _parse_iso_datetime(args["proposed_publish_at"], "proposed_publish_at")
+    platform_extra = _youtube_extra_for_new_post(args, sa, api_key.workspace)
     try:
         post = create_post(
             workspace=api_key.workspace,
@@ -249,6 +262,7 @@ def _create_draft(args: dict, context: dict[str, Any]) -> dict:
             proposed_publish_at=proposed_publish_at,
             author=api_key.issued_by if api_key.issued_by_id else None,
             status="draft",
+            platform_extra=platform_extra,
         )
     except ValueError as exc:
         raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -298,6 +312,7 @@ register_tool(
                         "not validated against the future, and never queued for publishing."
                     ),
                 },
+                "youtube": youtube_settings_json_schema(),
             },
             "required": ["social_account_id", "caption"],
             "additionalProperties": False,
@@ -338,6 +353,7 @@ def _schedule_post(args: dict, context: dict[str, Any]) -> dict:
             INVALID_PARAMS,
             f"Per-platform daily quota reached for {sa.platform}: {exc.message}",
         ) from exc
+    platform_extra = _youtube_extra_for_new_post(args, sa, api_key.workspace)
     try:
         post = create_post(
             workspace=api_key.workspace,
@@ -350,6 +366,7 @@ def _schedule_post(args: dict, context: dict[str, Any]) -> dict:
             scheduled_at=scheduled_at,
             author=api_key.issued_by if api_key.issued_by_id else None,
             status="scheduled",
+            platform_extra=platform_extra,
         )
     except ValueError as exc:
         raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
@@ -388,11 +405,162 @@ register_tool(
                     "items": {"type": "string", "format": "uuid"},
                     "default": [],
                 },
+                "youtube": youtube_settings_json_schema(),
             },
             "required": ["social_account_id", "caption", "scheduled_at"],
             "additionalProperties": False,
         },
         handler=_schedule_post,
+    )
+)
+
+
+# ---------------------------------------------------------------------------
+# Tools: update_youtube_settings, push_youtube_changes (DROIX)
+# ---------------------------------------------------------------------------
+
+
+def _youtube_children(post: Post) -> list:
+    children = [pp for pp in post.platform_posts.all() if pp.social_account.platform == "youtube"]
+    if not children:
+        raise JsonRpcError(INVALID_PARAMS, "This post has no YouTube account")
+    return children
+
+
+def _update_youtube_settings(args: dict, context: dict[str, Any]) -> dict:
+    """REST parity with ``PATCH /posts/{id}`` and its ``youtube`` object."""
+    from django.db import transaction
+
+    from apps.publisher.youtube_publish_at import request_sync
+
+    _require_perm(context, "create_posts")
+    for name in ("post_id", "youtube"):
+        if name not in args:
+            raise JsonRpcError(INVALID_PARAMS, f"{name} is required")
+    api_key = context["api_key"]
+    post = _get_post_for_key(api_key, args["post_id"])
+    if not post.is_editable:
+        raise JsonRpcError(
+            INVALID_PARAMS,
+            f"Post is not editable in status {post.status}; use push_youtube_changes for a published video.",
+        )
+    staged = []
+    for pp in _youtube_children(post):
+        try:
+            staged.append(
+                (pp, updated_settings(pp.social_account, pp.platform_extra, args["youtube"], workspace=post.workspace))
+            )
+        except YouTubeSettingsError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    with transaction.atomic():
+        for pp, extra in staged:
+            pp.platform_extra = extra
+            pp.save(update_fields=["platform_extra", "updated_at"])
+    request_sync([pp for pp, _extra in staged])
+    post.refresh_from_db()
+    return _wrap_text(_serialize_post(post, context))
+
+
+register_tool(
+    Tool(
+        name="update_youtube_settings",
+        description=(
+            "Change the YouTube settings of a draft or scheduled post's YouTube account (category, paid promotion, "
+            "AI disclosure, languages, translations, tags, thumbnail, privacy, upload_now, …). Omitted fields stay; "
+            "null unsets. A video already on YouTube only changes when push_youtube_changes is called."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "format": "uuid"},
+                "youtube": youtube_settings_json_schema(),
+            },
+            "required": ["post_id", "youtube"],
+            "additionalProperties": False,
+        },
+        handler=_update_youtube_settings,
+    )
+)
+
+
+def _push_youtube_changes(args: dict, context: dict[str, Any]) -> dict:
+    """REST parity with ``POST /posts/{id}/youtube/sync``."""
+    from django.db import transaction
+
+    from apps.publisher import youtube_video
+
+    _require_perm(context, "create_posts")
+    dry_run = bool(args.get("dry_run", False))
+    if not dry_run:
+        _require_perm(context, "publish_directly")
+    if "post_id" not in args:
+        raise JsonRpcError(INVALID_PARAMS, "post_id is required")
+    api_key = context["api_key"]
+    post = _get_post_for_key(api_key, args["post_id"])
+    children = [pp for pp in _youtube_children(post) if youtube_video.video_id(pp) and not youtube_video.is_deleted(pp)]
+    if not children:
+        raise JsonRpcError(INVALID_PARAMS, "This post has no video on YouTube")
+    errors = title_description_errors(args.get("title"), args.get("description"))
+    if errors:
+        raise JsonRpcError(INVALID_PARAMS, "; ".join(errors))
+    for pp in children:
+        if args.get("youtube") is not None:
+            try:
+                pp.platform_extra = updated_settings(
+                    pp.social_account, pp.platform_extra, args["youtube"], workspace=post.workspace
+                )
+            except YouTubeSettingsError as exc:
+                raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        youtube_video.stage_title_description(pp, title=args.get("title"), description=args.get("description"))
+    edits = args.get("youtube") is not None or args.get("title") is not None or args.get("description") is not None
+    if edits and not dry_run:
+        with transaction.atomic():
+            for pp in children:
+                pp.save(
+                    update_fields=[
+                        "platform_extra",
+                        "platform_specific_title",
+                        "platform_specific_caption",
+                        "updated_at",
+                    ]
+                )
+    results = []
+    user = api_key.issued_by if api_key.issued_by_id else None
+    for pp in children:
+        try:
+            outcome = youtube_video.push_changes(pp, user=user, dry_run=dry_run)
+        except youtube_video.YouTubeVideoError as exc:
+            raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+        results.append({"platform_post_id": str(pp.id), **outcome.as_dict()})
+    post.refresh_from_db()
+    return _wrap_text({"results": results, "post": _serialize_post(post, context)})
+
+
+register_tool(
+    Tool(
+        name="push_youtube_changes",
+        description=(
+            "Push a post's YouTube title, description, tags, category, languages, translations, status settings "
+            "and thumbnail to its uploaded video (videos.update / thumbnails.set) and report what changed. "
+            "Optional youtube / title / description are applied (and saved) first; dry_run only compares. Never "
+            "automatic: the team also edits in YouTube Studio. Needs publish_directly unless dry_run."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "format": "uuid"},
+                "youtube": youtube_settings_json_schema(),
+                "title": {"type": "string", "maxLength": 100, "description": "New YouTube title (no < or >)."},
+                "description": {
+                    "type": "string",
+                    "description": "New YouTube description: up to 5,000 bytes, no < or >.",
+                },
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+        handler=_push_youtube_changes,
     )
 )
 
