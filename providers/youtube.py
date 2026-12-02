@@ -352,12 +352,43 @@ class YouTubeProvider(SocialProvider):
             },
         }
 
+        # Optional YouTube-only settings from platform_extra, sent only when
+        # set so posts that never use them keep YouTube's defaults:
+        # - contains_synthetic_media: the "altered or synthetic content"
+        #   disclosure (e.g. a realistic AI voiceover).
+        # - default_language / default_audio_language: BCP-47 codes for the
+        #   title/description and the spoken audio (YouTube needs the audio
+        #   language before extra audio tracks can be added).
+        # - localizations: {lang: {"title", "description"}} translated
+        #   metadata; YouTube only accepts it alongside defaultLanguage.
+        synthetic = content.extra.get("contains_synthetic_media")
+        if synthetic is not None:
+            metadata["status"]["containsSyntheticMedia"] = bool(synthetic)
+        default_language = (content.extra.get("default_language") or "").strip()
+        if default_language:
+            metadata["snippet"]["defaultLanguage"] = default_language
+        default_audio_language = (content.extra.get("default_audio_language") or "").strip()
+        if default_audio_language:
+            metadata["snippet"]["defaultAudioLanguage"] = default_audio_language
+        parts = "snippet,status"
+        localizations = {
+            lang: {
+                "title": (loc.get("title") or "")[:100],
+                "description": (loc.get("description") or "")[: self.max_caption_length],
+            }
+            for lang, loc in (content.extra.get("localizations") or {}).items()
+            if isinstance(loc, dict) and (loc.get("title") or "").strip() and lang != default_language
+        }
+        if localizations and default_language:
+            metadata["localizations"] = localizations
+            parts += ",localizations"
+
         # Step 1: Initiate resumable upload
         init_resp = self._request(
             "POST",
             f"{UPLOAD_BASE}/videos",
             access_token=access_token,
-            params={"uploadType": "resumable", "part": "snippet,status"},
+            params={"uploadType": "resumable", "part": parts},
             json=metadata,
         )
         upload_uri = init_resp.headers.get("Location")
