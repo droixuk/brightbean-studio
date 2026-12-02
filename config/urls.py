@@ -34,6 +34,8 @@ urlpatterns = [
     path("workspace/<uuid:workspace_id>/analytics/", include("apps.analytics.urls")),
     path("workspace/<uuid:workspace_id>/business-profile/", include("apps.business_profiles.urls")),
     path("workspace/<uuid:workspace_id>/channels/", include("apps.channels.urls")),
+    # DROIX: YouTube captions and playlists panel (composer)
+    path("workspace/<uuid:workspace_id>/youtube/", include("apps.publisher.youtube_urls")),
     path("webhooks/", include("apps.inbox.webhook_urls")),
     path("webhooks/", include("apps.common.webhook_urls")),
     # Agent API (Phase 2) — programmatic access for external AI agents.

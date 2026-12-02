@@ -1,0 +1,25 @@
+{% comment %}
+  YouTube captions and playlists (DROIX). Include inside the composer's YouTube
+  settings x-for (needs Alpine's `accId`; Django context: `workspace`, `post`).
+
+  The panel loads from apps.publisher.youtube_views and saves on its own, not
+  with the composer form: its controls carry a `form=` that matches no form, so
+  a composer save never sends them (or a picked caption file).
+{% endcomment %}
+<div class="border-t border-stone-100 pt-3">
+    {% if post %}
+        <div x-data="{ ytcpRequested: false }"
+             x-effect="if (!ytcpRequested && charLimits[accId]?.platform === 'youtube') {
+                 ytcpRequested = true;
+                 const url = '{% url 'youtube_followups:panel' workspace_id=workspace.id post_id=post.id account_id='00000000-0000-0000-0000-000000000000' %}'.replace('00000000-0000-0000-0000-000000000000', accId);
+                 $nextTick(() => htmx.ajax('GET', url, { target: $refs.ytcpBody, swap: 'innerHTML' }));
+             }">
+            <div x-ref="ytcpBody">
+                <p class="text-[11px] text-stone-400">Loading captions and playlists…</p>
+            </div>
+        </div>
+    {% else %}
+        <label class="block text-[11px] font-semibold text-stone-400 uppercase tracking-wider mb-1">Captions &amp; playlists</label>
+        <p class="text-[11px] text-stone-400">Save the post to add caption files and choose playlists.</p>
+    {% endif %}
+</div>

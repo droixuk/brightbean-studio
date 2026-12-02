@@ -852,6 +852,161 @@ class YouTubeProvider(SocialProvider):
         return ReplyResult(platform_message_id=body.get("id", ""), extra=body)
 
     # ------------------------------------------------------------------
+    # Captions and playlists (DROIX)
+    #
+    # Called after the video exists, by apps.publisher.youtube_followups.
+    # All of them accept the youtube.force-ssl scope requested at connect.
+    # Quota (regular 10,000-unit pool): captions.insert 400, captions.update
+    # 450, captions.list 50, captions.delete 50, playlists.list 1 per page,
+    # playlistItems.list 1, playlistItems.insert 50.
+    # ------------------------------------------------------------------
+
+    def _caption_upload(
+        self, method: str, access_token: str, metadata: dict, content: bytes, *, filename: str = ""
+    ) -> dict:
+        """One ``multipart/related`` request to the captions upload endpoint.
+
+        The metadata part is the caption resource, the media part the file.
+        A random boundary, checked against the file, keeps a caption line from
+        ever ending the part early.
+        """
+        import json
+
+        boundary = f"bb-caption-{os.urandom(12).hex()}"
+        while boundary.encode() in content:
+            boundary = f"bb-caption-{os.urandom(12).hex()}"
+        media_type = "text/vtt" if filename.lower().endswith(".vtt") else "application/octet-stream"
+        body = b"".join(
+            [
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
+                json.dumps(metadata).encode(),
+                f"\r\n--{boundary}\r\nContent-Type: {media_type}\r\n\r\n".encode(),
+                content,
+                f"\r\n--{boundary}--\r\n".encode(),
+            ]
+        )
+        resp = self._request(
+            method,
+            f"{UPLOAD_BASE}/captions",
+            access_token=access_token,
+            params={"uploadType": "multipart", "part": "snippet"},
+            headers={
+                "Content-Type": f"multipart/related; boundary={boundary}",
+                "Content-Length": str(len(body)),
+            },
+            data=body,
+            timeout=120.0,
+        )
+        return self._safe_json(resp) or {}
+
+    def upload_caption(
+        self,
+        access_token: str,
+        video_id: str,
+        *,
+        language: str,
+        name: str,
+        content: bytes,
+        filename: str = "",
+        is_draft: bool = False,
+    ) -> dict:
+        """Add a caption track to a video (``captions.insert``, 400 units). Returns the caption resource."""
+        self.last_call_quota_units += 400
+        metadata = {"snippet": {"videoId": video_id, "language": language, "name": name, "isDraft": is_draft}}
+        return self._caption_upload("POST", access_token, metadata, content, filename=filename)
+
+    def update_caption(
+        self,
+        access_token: str,
+        caption_id: str,
+        *,
+        content: bytes,
+        filename: str = "",
+        is_draft: bool = False,
+    ) -> dict:
+        """Replace a caption track's file (``captions.update``, 450 units). Returns the caption resource."""
+        self.last_call_quota_units += 450
+        metadata = {"id": caption_id, "snippet": {"isDraft": is_draft}}
+        return self._caption_upload("PUT", access_token, metadata, content, filename=filename)
+
+    def list_captions(self, access_token: str, video_id: str) -> list[dict]:
+        """The video's caption tracks, ASR included (``captions.list``, 50 units)."""
+        self.last_call_quota_units += 50
+        resp = self._request(
+            "GET",
+            f"{API_BASE}/captions",
+            access_token=access_token,
+            params={"part": "snippet", "videoId": video_id},
+        )
+        return list((self._safe_json(resp) or {}).get("items") or [])
+
+    def delete_caption(self, access_token: str, caption_id: str) -> None:
+        """Remove a caption track (``captions.delete``, 50 units)."""
+        self.last_call_quota_units += 50
+        self._request("DELETE", f"{API_BASE}/captions", access_token=access_token, params={"id": caption_id})
+
+    def list_playlists(self, access_token: str, *, max_pages: int = 10) -> list[dict]:
+        """The channel's own playlists (``playlists.list?mine=true``, 1 unit per 50).
+
+        Returns ``[{"id", "title", "privacy_status", "item_count"}]`` in
+        YouTube's order. ``max_pages`` bounds the walk (500 playlists).
+        """
+        playlists: list[dict] = []
+        page_token = None
+        for _ in range(max_pages):
+            params = {"part": "snippet,status,contentDetails", "mine": "true", "maxResults": 50}
+            if page_token:
+                params["pageToken"] = page_token
+            self.last_call_quota_units += 1
+            body = self._safe_json(
+                self._request("GET", f"{API_BASE}/playlists", access_token=access_token, params=params)
+            )
+            for item in (body or {}).get("items") or []:
+                if not item.get("id"):
+                    continue
+                playlists.append(
+                    {
+                        "id": item["id"],
+                        "title": (item.get("snippet") or {}).get("title", ""),
+                        "privacy_status": (item.get("status") or {}).get("privacyStatus", ""),
+                        "item_count": (item.get("contentDetails") or {}).get("itemCount"),
+                    }
+                )
+            page_token = (body or {}).get("nextPageToken")
+            if not page_token:
+                break
+        return playlists
+
+    def find_playlist_item(self, access_token: str, playlist_id: str, video_id: str) -> str | None:
+        """The id of ``video_id``'s entry in ``playlist_id``, or None (``playlistItems.list``, 1 unit)."""
+        self.last_call_quota_units += 1
+        resp = self._request(
+            "GET",
+            f"{API_BASE}/playlistItems",
+            access_token=access_token,
+            params={"part": "id", "playlistId": playlist_id, "videoId": video_id, "maxResults": 1},
+        )
+        items = (self._safe_json(resp) or {}).get("items") or []
+        return items[0].get("id") if items else None
+
+    def add_to_playlist(self, access_token: str, playlist_id: str, video_id: str) -> str:
+        """Add a video to a playlist (``playlistItems.insert``, 50 units). Returns the playlist item id."""
+        self.last_call_quota_units += 50
+        resp = self._request(
+            "POST",
+            f"{API_BASE}/playlistItems",
+            access_token=access_token,
+            params={"part": "snippet"},
+            json={
+                "snippet": {
+                    "playlistId": playlist_id,
+                    "resourceId": {"kind": "youtube#video", "videoId": video_id},
+                }
+            },
+        )
+        return (self._safe_json(resp) or {}).get("id", "")
+
+    # ------------------------------------------------------------------
     # Error classification
     # ------------------------------------------------------------------
 
