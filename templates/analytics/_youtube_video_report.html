@@ -11,6 +11,8 @@ Context: ``r`` (apps.analytics.youtube_video_reports.drawer_context).
         {% endif %}
     </div>
 
+    {% if r.reach %}{% include "analytics/_youtube_reach.html" with reach=r.reach %}{% endif %}
+
     {% if not r.exists %}
         <p style="font-size: 0.8125rem; color: var(--text-tertiary);">{% if r.eligible %}Not read yet. It is read within the next hour, or now with "Refresh from YouTube".{% else %}Read once the video is published.{% endif %}</p>
     {% else %}
@@ -91,6 +93,6 @@ Context: ``r`` (apps.analytics.youtube_video_reports.drawer_context).
         {% if r.errors %}
         <p style="margin-top: 12px; font-size: 0.6875rem; color: var(--text-tertiary);">Not available from YouTube: {% for kind, message in r.errors.items %}{{ kind }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>
         {% endif %}
-        <p style="margin-top: 8px; font-size: 0.6875rem; color: var(--text-tertiary);">From the YouTube Analytics API, which runs a day or two behind. Impressions and click-through rate aren't in it: they come only from YouTube's bulk Reporting API, which BrightBean doesn't read yet.</p>
+        <p style="margin-top: 8px; font-size: 0.6875rem; color: var(--text-tertiary);">Views, retention and the breakdowns come from the YouTube Analytics API, which runs a day or two behind.</p>
     {% endif %}
 </div>

@@ -124,7 +124,7 @@ YouTube fields from it. Each button names its own target and swap — the form's
     <p class="text-[11px] text-stone-400">Changing the video on YouTube needs the permission to publish directly.</p>
     {% endif %}
 
-    {% include "composer/partials/youtube_video_live.html" with live=panel.live snapshot=panel.snapshot yt=panel.yt next_sync_in=panel.next_sync_in %}
+    {% include "composer/partials/youtube_video_live.html" with live=panel.live snapshot=panel.snapshot yt=panel.yt next_sync_in=panel.next_sync_in reach=panel.reach %}
 
     {% if panel.checklist %}
     <div class="border-t border-stone-100 pt-3 space-y-2">

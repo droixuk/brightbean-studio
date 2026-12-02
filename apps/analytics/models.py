@@ -227,3 +227,172 @@ class YouTubeVideoReport(models.Model):
 
     def __str__(self) -> str:
         return f"YouTubeVideoReport({self.video_id})"
+
+
+# ---------------------------------------------------------------------------
+# YouTube Reporting API: impressions and impressions CTR (DROIX)
+# ---------------------------------------------------------------------------
+
+
+class YouTubeReportingJob(models.Model):
+    """A YouTube Reporting API job: one channel, one report type (DROIX).
+
+    YouTube generates that report for the channel once a day while the job
+    exists. BrightBean adopts a job the channel already has for the type
+    (``jobs.list``) and creates one only when there is none, so there is never
+    a duplicate. ``last_report_created_at`` is the newest report ``createTime``
+    seen: the ``createdAfter`` cursor for the next ``jobs.reports.list``. See
+    ``apps.analytics.youtube_reach``.
+    """
+
+    class Origin(models.TextChoices):
+        CREATED = "created", "Created by BrightBean"
+        ADOPTED = "adopted", "Adopted (already on the channel)"
+
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount",
+        on_delete=models.CASCADE,
+        related_name="youtube_reporting_jobs",
+    )
+    report_type_id = models.CharField(max_length=64)
+    # Empty when YouTube no longer has the job (404) or it expired: the next
+    # ensure pass adopts or creates a replacement.
+    job_id = models.CharField(max_length=64, blank=True, default="")
+    job_name = models.CharField(max_length=100, blank=True, default="")
+    origin = models.CharField(max_length=16, choices=Origin.choices, default=Origin.CREATED)
+    job_created_at = models.DateTimeField(null=True, blank=True, help_text="The job's createTime on YouTube.")
+    expire_time = models.DateTimeField(null=True, blank=True, help_text="The job's expireTime, when YouTube sets one.")
+    last_report_created_at = models.DateTimeField(null=True, blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    next_check_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    error = models.TextField(blank=True, default="")
+    failure_count = models.PositiveSmallIntegerField(default=0)
+    # How this job's files write video_thumbnail_impressions_ctr ("ratio" for
+    # 0–1, "percent" for 0–100); "" until a file has said.
+    ctr_scale = models.CharField(max_length=8, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "analytics_youtube_reporting_job"
+        constraints = [
+            models.UniqueConstraint(fields=["social_account", "report_type_id"], name="uniq_yt_reporting_job_type"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.report_type_id} job {self.job_id or '(none)'}"
+
+
+class YouTubeReportingReport(models.Model):
+    """The ledger: one row per report YouTube listed for a job (DROIX).
+
+    Makes ingestion idempotent (a report id is processed once) and decides
+    replacement: YouTube regenerates a day as a new report with the same
+    ``startTime``/``endTime`` and a newer ``createTime``, and only the newest
+    one's data is kept (``applied``); older ones become ``superseded``.
+    """
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        APPLIED = "applied", "Applied"
+        SUPERSEDED = "superseded", "Superseded by a newer report"
+        FAILED = "failed", "Failed"
+
+    job = models.ForeignKey(YouTubeReportingJob, on_delete=models.CASCADE, related_name="reports")
+    report_id = models.CharField(max_length=64)
+    start_time = models.DateTimeField()
+    end_time = models.DateTimeField()
+    create_time = models.DateTimeField()
+    report_date = models.DateField(help_text="The day (UTC-8) the report covers.")
+    download_url = models.URLField(max_length=1000)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    rows_read = models.PositiveIntegerField(default=0)
+    rows_stored = models.PositiveIntegerField(default=0)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    error = models.TextField(blank=True, default="")
+    processed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "analytics_youtube_reporting_report"
+        constraints = [
+            models.UniqueConstraint(fields=["job", "report_id"], name="uniq_yt_reporting_report"),
+        ]
+        indexes = [models.Index(fields=["job", "status", "report_date"], name="yt_reporting_report_status")]
+
+    def __str__(self) -> str:
+        return f"{self.report_id} ({self.report_date}, {self.status})"
+
+
+class YouTubeVideoReachDay(models.Model):
+    """Impressions and impressions CTR for one video on one day (DROIX).
+
+    From the ``channel_reach_basic_a1`` report, kept only for videos that are
+    BrightBean posts. ``impressions_ctr`` is a ratio (0–1). A day's rows are
+    replaced as a whole when a newer report for that day arrives. A copy of
+    YouTube API data: see ``apps.social_accounts.youtube_compliance``.
+    """
+
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount", on_delete=models.CASCADE, related_name="youtube_reach_days"
+    )
+    platform_post = models.ForeignKey(
+        "composer.PlatformPost", on_delete=models.CASCADE, related_name="youtube_reach_days"
+    )
+    video_id = models.CharField(max_length=64)
+    date = models.DateField()
+    impressions = models.BigIntegerField(default=0)
+    impressions_ctr = models.FloatField(default=0.0)
+    report = models.ForeignKey(YouTubeReportingReport, on_delete=models.SET_NULL, null=True, blank=True)
+    fetched_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "analytics_youtube_video_reach_day"
+        constraints = [
+            models.UniqueConstraint(fields=["platform_post", "date"], name="uniq_yt_reach_day"),
+        ]
+        indexes = [models.Index(fields=["social_account", "date"], name="yt_reach_day_account_date")]
+
+    def __str__(self) -> str:
+        return f"{self.video_id} {self.date}: {self.impressions}"
+
+
+class YouTubeVideoReachBreakdown(models.Model):
+    """Impressions and CTR for one video on one day, by traffic source or device type (DROIX).
+
+    From ``channel_reach_combined_a1``, summed over the dimensions not kept
+    (traffic source detail, operating system). ``key`` is YouTube's code (a
+    traffic source type such as ``7``, a device type such as ``104``).
+    """
+
+    class Dimension(models.TextChoices):
+        TRAFFIC_SOURCE = "traffic_source", "Traffic source"
+        DEVICE = "device", "Device type"
+
+    social_account = models.ForeignKey(
+        "social_accounts.SocialAccount", on_delete=models.CASCADE, related_name="youtube_reach_breakdowns"
+    )
+    platform_post = models.ForeignKey(
+        "composer.PlatformPost", on_delete=models.CASCADE, related_name="youtube_reach_breakdowns"
+    )
+    video_id = models.CharField(max_length=64)
+    date = models.DateField()
+    dimension = models.CharField(max_length=16, choices=Dimension.choices)
+    key = models.CharField(max_length=16)
+    impressions = models.BigIntegerField(default=0)
+    impressions_ctr = models.FloatField(default=0.0)
+    report = models.ForeignKey(YouTubeReportingReport, on_delete=models.SET_NULL, null=True, blank=True)
+    fetched_at = models.DateTimeField()
+
+    class Meta:
+        db_table = "analytics_youtube_video_reach_breakdown"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["platform_post", "date", "dimension", "key"], name="uniq_yt_reach_breakdown"
+            ),
+        ]
+        indexes = [models.Index(fields=["social_account", "date"], name="yt_reach_bd_account_date")]
+
+    def __str__(self) -> str:
+        return f"{self.video_id} {self.date} {self.dimension}={self.key}: {self.impressions}"

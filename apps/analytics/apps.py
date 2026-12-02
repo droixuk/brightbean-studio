@@ -23,6 +23,29 @@ class AnalyticsConfig(AppConfig):
         post_migrate.connect(self._register_sync_task, sender=self)
         post_migrate.connect(self._register_channel_insights_task, sender=self)
         post_migrate.connect(self._register_youtube_video_reports_task, sender=self)
+        post_migrate.connect(self._register_youtube_reach_tasks, sender=self)
+
+    @staticmethod
+    def _register_youtube_reach_tasks(sender, **kwargs):
+        """Idempotently register the YouTube Reporting API jobs check and reach sweep (DROIX).
+
+        Both first run right after the migrate that registers them, so a deploy
+        adopts (or creates) each channel's reporting jobs straight away.
+        """
+        from apps.analytics.tasks import ensure_youtube_reporting_jobs, sync_youtube_reach_reports
+        from apps.analytics.youtube_reach import ENSURE_INTERVAL_SECONDS, SWEEP_INTERVAL_SECONDS
+        from apps.common.background import register_recurring_task
+
+        register_recurring_task(
+            ensure_youtube_reporting_jobs,
+            repeat=ENSURE_INTERVAL_SECONDS,
+            verbose_name="ensure_youtube_reporting_jobs",
+        )
+        register_recurring_task(
+            sync_youtube_reach_reports,
+            repeat=SWEEP_INTERVAL_SECONDS,
+            verbose_name="sync_youtube_reach_reports",
+        )
 
     @staticmethod
     def _register_youtube_video_reports_task(sender, **kwargs):

@@ -1738,3 +1738,28 @@ def sync_youtube_video_reports() -> None:
     written = sweep()
     if written:
         logger.info("YouTube video reports: %d refreshed", written)
+
+
+@background(schedule=0)
+def ensure_youtube_reporting_jobs() -> None:
+    """Daily: every eligible YouTube channel has its reach Reporting jobs (DROIX).
+
+    Adopts a job the channel already has for a report type, creates one only
+    when there is none. Calls YouTube only for a channel still missing a job.
+    See ``apps.analytics.youtube_reach``.
+    """
+    from .youtube_reach import ensure_all
+
+    changed = ensure_all()
+    if changed:
+        logger.info("YouTube Reporting: %d reach job(s) adopted or created", changed)
+
+
+@background(schedule=0)
+def sync_youtube_reach_reports() -> None:
+    """Every 6 h: list new reach reports, download and apply them (impressions and CTR, DROIX)."""
+    from .youtube_reach import sweep
+
+    stats = sweep()
+    if stats.get("listed") or stats.get("applied") or stats.get("failed"):
+        logger.info("YouTube Reporting: %s", stats)

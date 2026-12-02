@@ -325,6 +325,46 @@ class RefreshVideoIn(Schema):
     analytics: bool = Field(False, description="Also the per-video Analytics reports (needs view_analytics).")
 
 
+class YouTubeReachDayOut(Schema):
+    date: str
+    impressions: int | None = Field(None, description="Null: no report covers the day yet.")
+    impressions_ctr: float | None = Field(None, description="Ratio, 0–1. Null on a day without impressions.")
+
+
+class YouTubeReachRowOut(Schema):
+    key: str = Field(description="YouTube's code: a traffic source type (e.g. 7) or a device type (e.g. 104).")
+    label: str
+    impressions: int
+    impressions_ctr: float | None = Field(None, description="Ratio, 0–1.")
+    share: float = Field(description="Percent of the video's impressions.")
+
+
+class YouTubeReachOut(Schema):
+    state: str = Field(
+        "",
+        description=(
+            "ready (numbers below); no_data (the channel's reports don't mention this video yet); waiting "
+            "(YouTube hasn't delivered its first report, ~48 h after the reporting job was created); "
+            "not_set_up (no reporting job yet); unavailable (analytics off, or the job couldn't be set up)."
+        ),
+    )
+    message: str = ""
+    error: str = Field("", description="The last Reporting API error for this channel, if any.")
+    impressions: int | None = Field(None, description="Thumbnail impressions over first_date..last_date.")
+    impressions_ctr: float | None = Field(
+        None, description="Impressions click-through rate over the same days, impression-weighted. Ratio, 0–1."
+    )
+    first_date: str | None = None
+    last_date: str | None = None
+    data_through: str | None = Field(None, description="The newest day (UTC-8) YouTube has reported for the channel.")
+    waiting_since: str | None = Field(None, description="When the reporting job was created (state waiting).")
+    expected_by: str | None = Field(None, description="When the first report is due, ~48 h later (state waiting).")
+    daily: list[YouTubeReachDayOut] = Field(default_factory=list)
+    traffic_sources: list[YouTubeReachRowOut] = Field(default_factory=list)
+    devices: list[YouTubeReachRowOut] = Field(default_factory=list)
+    latency_note: str = ""
+
+
 class YouTubeAnalyticsOut(Schema):
     post_id: str
     platform_post_id: str
@@ -340,6 +380,13 @@ class YouTubeAnalyticsOut(Schema):
             "totals, engagement (cards), daily, retention (elapsedVideoTimeRatio → audienceWatchRatio, "
             "relativeRetentionPerformance, startedWatching, stoppedWatching), traffic_sources, traffic_details, "
             "playback_locations, devices, operating_systems, countries, demographics; errors per refused kind."
+        ),
+    )
+    reach: YouTubeReachOut = Field(
+        default_factory=YouTubeReachOut,
+        description=(
+            "Impressions and impressions CTR from YouTube's bulk Reporting API (daily files, a day or two "
+            "behind; read every 6 hours, not by refresh=true)."
         ),
     )
 
@@ -377,6 +424,7 @@ def _video_body(pp, *, units: int = 0) -> dict:
 
 
 def _analytics_body(pp) -> dict:
+    from apps.analytics.youtube_reach import reach_api
     from apps.analytics.youtube_video_reports import report_of
 
     report = report_of(pp)
@@ -390,6 +438,7 @@ def _analytics_body(pp) -> dict:
         "next_sync_at": _iso(report.next_sync_at) if report else None,
         "error": report.error if report else "",
         "data": (report.data or {}) if report else {},
+        "reach": reach_api(pp),
     }
 
 
@@ -411,14 +460,15 @@ def get_video(request, post_id: uuid.UUID, social_account_id: uuid.UUID | None =
     response=YouTubeVideoOut,
     summary="Read the post's YouTube video back from YouTube now",
 )
-def refresh_video(request, post_id: uuid.UUID, payload: RefreshVideoIn):
+def refresh_video(request, post_id: uuid.UUID, payload: RefreshVideoIn | None = None):
     """``videos.list`` with every part (1 unit) and ``captions.list`` (50 units, unless
     ``captions`` is false or it was read in the last 2 minutes). ``analytics`` also
-    fetches the per-video Analytics reports (Analytics quota). 409 when there is no
-    video yet, 502 when YouTube refuses."""
+    fetches the per-video Analytics reports (Analytics quota). The body is optional:
+    none means the defaults. 409 when there is no video yet, 502 when YouTube refuses."""
     from apps.analytics import youtube_video_reports
     from apps.publisher import youtube_readback
 
+    payload = payload or RefreshVideoIn()
     enforce_http_rate_limits(request, is_write=True)
     _require_perm(request, "create_posts")
     if payload.analytics:
@@ -445,11 +495,13 @@ def refresh_video(request, post_id: uuid.UUID, payload: RefreshVideoIn):
 @router.get(
     "/posts/{post_id}/youtube/analytics",
     response=YouTubeAnalyticsOut,
-    summary="Per-video YouTube Analytics: retention, traffic sources, devices, countries, demographics",
+    summary="Per-video YouTube Analytics: impressions and CTR, retention, traffic sources, devices, countries",
 )
 def get_video_analytics(request, post_id: uuid.UUID, social_account_id: uuid.UUID | None = None, refresh: bool = False):
     """What the last fetch stored; ``refresh=true`` fetches it now (about a dozen
-    Analytics API queries). YouTube Analytics runs a day or two behind."""
+    Analytics API queries). YouTube Analytics runs a day or two behind. ``reach``
+    (impressions and impressions CTR) comes from the Reporting API's daily files,
+    read every 6 hours; ``refresh`` doesn't fetch it."""
     from apps.analytics import youtube_video_reports
 
     enforce_http_rate_limits(request, is_write=refresh)

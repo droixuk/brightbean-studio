@@ -311,6 +311,11 @@ def _delete_expired(account, now):
     YouTubeVideoReport.objects.filter(platform_post__social_account=account).filter(
         Q(captured_at__lte=cutoff) | Q(captured_at__isnull=True, updated_at__lte=cutoff)
     ).delete()
+    # Impressions and CTR from the Reporting API (DROIX): per-day history kept
+    # for HISTORY_DAYS while the channel's reach sync keeps refreshing it.
+    from apps.analytics import youtube_reach
+
+    youtube_reach.delete_expired(account, now=now, cutoff=cutoff, history_start=history_start)
     # Channel insights are refreshed daily; a row the sync has not refreshed
     # within the window (its ``captured_at`` is the last successful fetch) goes.
     ChannelInsight.objects.filter(social_account=account, captured_at__lte=cutoff).delete()
