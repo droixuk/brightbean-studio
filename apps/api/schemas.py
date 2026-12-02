@@ -185,11 +185,13 @@ class YouTubeSettings(Schema):
         description='An assignable category id for the channel\'s region, e.g. "28" (Science & Technology). '
         "Unset uploads as YouTube's default, 22 (People & Blogs).",
     )
-    schedule_mode: Literal["upload_now"] | None = Field(
+    schedule_mode: Literal["upload_unlisted", "upload_now"] | None = Field(
         None,
         description=(
-            "``upload_now``: upload as soon as the post is scheduled, private, and let YouTube publish it at "
-            "the scheduled time. null: BrightBean uploads at the scheduled time."
+            "Upload as soon as the post is scheduled. ``upload_unlisted`` (the composer's default): unlisted, so "
+            "the link and embed work at once, and BrightBean makes it public at the scheduled time. "
+            "``upload_now``: private, and YouTube publishes it at the scheduled time. "
+            "null: BrightBean uploads at the scheduled time."
         ),
     )
     contains_synthetic_media: bool | None = Field(None, description="Altered or synthetic content disclosure.")
@@ -422,15 +424,46 @@ class YouTubeLastAction(Schema):
     error: str = ""
 
 
+class YouTubeLiveState(Schema):
+    """The video's state on YouTube, from the latest read-back (or BrightBean's record before one)."""
+
+    state: str = Field(
+        "",
+        description=(
+            "``processing``, ``scheduled`` (private, YouTube makes it public at ``publish_at``), "
+            "``unlisted_until_launch`` (unlisted, BrightBean makes it public at ``publish_at``), ``private``, "
+            "``unlisted``, ``public``, ``failed``, ``rejected`` or ``deleted``."
+        ),
+    )
+    label: str = Field("", description='What the badge says, e.g. "Uploaded · private · public at 3 Dec, 18:00 UTC".')
+    detail: str = Field("", description="Why it failed or was rejected, time left processing, ….")
+    privacy_status: str = ""
+    upload_status: str = Field("", description="YouTube's status.uploadStatus: uploaded, processed, failed, ….")
+    processing_status: str = Field("", description="processingDetails.processingStatus.")
+    processing_percent: int | None = None
+    time_left: str = Field("", description="processingProgress.timeLeftMs, as text.")
+    publish_at: str | None = Field(None, description="When YouTube makes it public (RFC 3339, UTC).")
+    live: bool = Field(False, description="True when read from YouTube; false = BrightBean's record only.")
+    synced_at: str | None = Field(None, description="When it was last read from YouTube.")
+    sync_error: str = ""
+
+
 class YouTubeVideoInfo(Schema):
     """What BrightBean knows about this post's video on YouTube."""
 
     settings: YouTubeSettingsResponse
     video_id: str = Field("", description="The YouTube video id, once uploaded (early with upload_now).")
-    video_url: str = ""
+    video_url: str = Field("", description="https://www.youtube.com/watch?v=<id>, as soon as the video exists.")
+    short_url: str = Field("", description="https://youtu.be/<id>")
     studio_url: str = Field("", description="https://studio.youtube.com/video/<id>/edit")
+    embed_html: str = Field("", description="The <iframe> embed code (YouTube's player.embedHtml when read).")
+    status: YouTubeLiveState | None = Field(None, description="Live state; GET /posts/{id}/youtube/video has the rest.")
     uploaded_for_publish_at: str | None = Field(
-        None, description="upload_now: the time YouTube will make the private video public (RFC 3339, UTC)."
+        None,
+        description=(
+            "upload_now: the time YouTube will make the private video public (RFC 3339, UTC). "
+            "Null for upload_unlisted, which BrightBean makes public at the post's scheduled time."
+        ),
     )
     deleted: bool = Field(False, description="The video was deleted from YouTube through BrightBean.")
     thumbnail_status: str = Field("", description="``set``, ``pending`` (a Short, after processing), ``failed``.")
@@ -447,16 +480,39 @@ class YouTubeVideoInfo(Schema):
         settings["thumbnail_asset_id"] = str(settings["thumbnail_asset_id"]) if settings["thumbnail_asset_id"] else None
         settings["category_id"] = str(settings["category_id"]) if settings["category_id"] else None
         settings["recording_date"] = str(settings["recording_date"]) if settings["recording_date"] else None
+        from apps.publisher.youtube_readback import video_state
+
         vid = youtube_video.video_id(pp)
         state = youtube_video.remote_state(pp)
         thumb = state.get("thumbnail") or {}
         last = state.get("last_action") or None
         owner_ok = extra.get("publish_at_platform_post") == str(pp.id)
+        live = video_state(pp, tz="UTC")
+        # A video deleted from YouTube keeps its id as the record, but no links.
+        linked = "" if youtube_video.is_deleted(pp) else vid
         return cls(
             settings=YouTubeSettingsResponse(**settings),
             video_id=vid or "",
-            video_url=youtube_video.watch_url(vid),
-            studio_url=youtube_video.studio_url(vid),
+            video_url=youtube_video.watch_url(linked),
+            short_url=(live or {}).get("short_url") or "",
+            studio_url=youtube_video.studio_url(linked),
+            embed_html=(live or {}).get("embed_html") or "",
+            status=YouTubeLiveState(
+                state=live["state"],
+                label=live["label"],
+                detail=live["detail"],
+                privacy_status=live["privacy_status"] or "",
+                upload_status=live["upload_status"] or "",
+                processing_status=live["processing_status"] or "",
+                processing_percent=live["processing_percent"],
+                time_left=live["time_left"] or "",
+                publish_at=_serialize_utc_z(live["publish_at"]) if live["publish_at"] else None,
+                live=live["live"],
+                synced_at=_serialize_utc_z(live["synced_at"]) if live["synced_at"] else None,
+                sync_error=live["sync_error"] or "",
+            )
+            if live
+            else None,
             uploaded_for_publish_at=(extra.get("uploaded_for_publish_at") or None) if owner_ok else None,
             deleted=youtube_video.is_deleted(pp),
             thumbnail_status=str(thumb.get("status") or ""),

@@ -75,9 +75,17 @@ SETTINGS_KEYS = tuple(API_TO_EXTRA.get(name, name) for name in API_FIELDS)
 REMOTE_KEY = "youtube_remote"
 
 #: Upload-now state (``apps.publisher.youtube_publish_at``).
-PUBLISH_AT_STATE_KEYS = ("uploaded_for_publish_at", "publish_at_video_id", "publish_at_platform_post")
+PUBLISH_AT_STATE_KEYS = (
+    "uploaded_for_publish_at",
+    "publish_at_video_id",
+    "publish_at_platform_post",
+    "publish_at_mode",
+    "early_privacy",
+)
 
 UPLOAD_NOW = "upload_now"
+UPLOAD_UNLISTED = "upload_unlisted"
+SCHEDULE_MODES = (UPLOAD_UNLISTED, UPLOAD_NOW)
 
 # ---------------------------------------------------------------------------
 # Fallback option lists
@@ -450,8 +458,8 @@ def clean_settings(data: Mapping, *, account=None, workspace=None) -> dict:
 
     if "schedule_mode" in data:
         value = data["schedule_mode"]
-        if value not in (None, UPLOAD_NOW):
-            errors.append('schedule_mode must be "upload_now" or null.')
+        if value not in (None, *SCHEDULE_MODES):
+            errors.append('schedule_mode must be "upload_unlisted", "upload_now" or null.')
         else:
             put("schedule_mode", value)
 
@@ -639,8 +647,12 @@ def json_schema() -> dict:
             },
             "schedule_mode": {
                 "type": ["string", "null"],
-                "enum": [UPLOAD_NOW, None],
-                "description": "upload_now: upload private as soon as scheduled; YouTube publishes at the time.",
+                "enum": [*SCHEDULE_MODES, None],
+                "description": (
+                    "Upload as soon as the post is scheduled. upload_unlisted: unlisted (link and embed work at "
+                    "once), BrightBean makes it public at the scheduled time. upload_now: private, YouTube "
+                    "publishes it at the time."
+                ),
             },
             "contains_synthetic_media": {**nullable_bool, "description": "Altered or synthetic content."},
             "has_paid_product_placement": {
@@ -688,7 +700,7 @@ def api_settings(extra: Mapping | None) -> dict:
         elif name == "tags":
             value = list(value or [])
         elif name == "schedule_mode":
-            value = value if value == UPLOAD_NOW else None
+            value = value if value in SCHEDULE_MODES else None
         elif name == "localizations":
             value = dict(value) if isinstance(value, Mapping) and value else None
         out[name] = value

@@ -22,6 +22,20 @@ class AnalyticsConfig(AppConfig):
         # mirrors the pattern in apps/publisher/apps.py.
         post_migrate.connect(self._register_sync_task, sender=self)
         post_migrate.connect(self._register_channel_insights_task, sender=self)
+        post_migrate.connect(self._register_youtube_video_reports_task, sender=self)
+
+    @staticmethod
+    def _register_youtube_video_reports_task(sender, **kwargs):
+        """Idempotently register the per-video YouTube Analytics sweep (DROIX)."""
+        from apps.analytics.tasks import sync_youtube_video_reports
+        from apps.analytics.youtube_video_reports import SWEEP_INTERVAL_SECONDS
+        from apps.common.background import register_recurring_task
+
+        register_recurring_task(
+            sync_youtube_video_reports,
+            repeat=SWEEP_INTERVAL_SECONDS,
+            verbose_name="sync_youtube_video_reports",
+        )
 
     @staticmethod
     def _register_channel_insights_task(sender, **kwargs):

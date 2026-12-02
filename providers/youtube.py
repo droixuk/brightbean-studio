@@ -1851,6 +1851,180 @@ class YouTubeProvider(SocialProvider):
         return result
 
     # ------------------------------------------------------------------
+    # Read-back of the channel's own videos (DROIX)
+    #
+    # ``videos.list`` with every part worth having, and the per-video
+    # Analytics reports. Owner-only parts (fileDetails, processingDetails,
+    # suggestions, statistics.dislikeCount, contentDetails.hasCustomThumbnail)
+    # come back because the grant is the channel's own; ``youtube.readonly``,
+    # which BrightBean always requests, covers ``videos.list``.
+    # ------------------------------------------------------------------
+
+    def get_videos_readback(self, access_token: str, video_ids: list[str]) -> dict[str, dict]:
+        """``{video_id: raw videos.list item}`` with :data:`VIDEO_READBACK_PARTS`.
+
+        Up to 50 ids share one request and its 1 quota unit. Videos the API
+        doesn't return (deleted, or not this channel's) are absent. A 403 on a
+        batch is bisected so one video the grant can't read in full (owner-only
+        parts) can't hide the others; alone, that video is read again with the
+        public parts only.
+        """
+        ids = list(dict.fromkeys(str(v) for v in video_ids if v))
+        out: dict[str, dict] = {}
+        for offset in range(0, len(ids), _DATA_API_VIDEO_ID_CHUNK):
+            out.update(self._videos_readback_chunk(access_token, ids[offset : offset + _DATA_API_VIDEO_ID_CHUNK]))
+        return out
+
+    def _videos_readback_chunk(self, access_token: str, ids: list[str], parts: str = "") -> dict[str, dict]:
+        parts = parts or VIDEO_READBACK_PARTS
+        self.last_call_quota_units += 1
+        try:
+            resp = self._request(
+                "GET",
+                f"{API_BASE}/videos",
+                access_token=access_token,
+                params={"part": parts, "id": ",".join(ids)},
+            )
+        except APIError as exc:
+            if exc.status_code != 403 or isinstance(exc, QuotaExceededError):
+                raise
+            if len(ids) > 1:
+                half = len(ids) // 2
+                return {
+                    **self._videos_readback_chunk(access_token, ids[:half], parts),
+                    **self._videos_readback_chunk(access_token, ids[half:], parts),
+                }
+            if parts == VIDEO_PUBLIC_PARTS:
+                raise
+            return self._videos_readback_chunk(access_token, ids, VIDEO_PUBLIC_PARTS)
+        return {item["id"]: item for item in (self._safe_json(resp) or {}).get("items") or [] if item.get("id")}
+
+    def get_video_analytics(self, access_token: str, video_id: str, start, end) -> dict:
+        """Everything the Analytics API reports for one video between two dates (Pacific).
+
+        One ``reports.query`` per kind (about a dozen, on the Analytics quota,
+        which is separate from the Data API's 10,000 units). A kind that fails
+        is recorded under ``errors`` and the others are kept; a spent quota or
+        a rejected token raises, because it applies to every kind.
+
+        Every metric/dimension pair here is one the "Channel reports" page
+        lists with a ``video`` filter; audience retention takes exactly one
+        video id. Traffic-source detail (``maxResults`` <= 25, sorted) is asked
+        only for source types that brought views.
+        """
+        base = {"ids": "channel==MINE", "startDate": start.isoformat(), "endDate": end.isoformat()}
+        video_filter = f"video=={video_id}"
+        out: dict = {"video_id": video_id, "start": start.isoformat(), "end": end.isoformat(), "errors": {}}
+
+        def query(kind: str, *, filters: str = "", **params) -> list[dict] | None:
+            try:
+                body = self._request(
+                    "GET",
+                    f"{ANALYTICS_BASE}/reports",
+                    access_token=access_token,
+                    params={**base, "filters": filters or video_filter, **params},
+                ).json()
+            except (QuotaExceededError, TokenExpiredError):
+                raise
+            except APIError as exc:
+                out["errors"][kind] = _analytics_error_text(exc)
+                return None
+            columns = [header.get("name") for header in body.get("columnHeaders") or []]
+            return [dict(zip(columns, cells, strict=False)) for cells in body.get("rows") or []]
+
+        rows = query("totals", metrics=",".join(VIDEO_TOTAL_METRICS))
+        if rows is not None:
+            out["totals"] = _numeric_row(rows[0] if rows else {}, VIDEO_TOTAL_METRICS)
+        rows = query("engagement", metrics=",".join(VIDEO_CARD_METRICS))
+        if rows is not None:
+            out["engagement"] = _numeric_row(rows[0] if rows else {}, VIDEO_CARD_METRICS)
+
+        rows = query("daily", dimensions="day", metrics=",".join(VIDEO_DAILY_METRICS), sort="day")
+        if rows is not None:
+            out["daily"] = [
+                {"date": str(row.get("day")), **_numeric_row(row, VIDEO_DAILY_METRICS)}
+                for row in rows
+                if row.get("day")
+            ]
+
+        rows = query(
+            "retention",
+            dimensions="elapsedVideoTimeRatio",
+            metrics="audienceWatchRatio,relativeRetentionPerformance,startedWatching,stoppedWatching",
+            sort="elapsedVideoTimeRatio",
+        )
+        if rows is not None:
+            out["retention"] = [
+                {
+                    "ratio": round(_as_float(row.get("elapsedVideoTimeRatio")), 4),
+                    "watch_ratio": round(_as_float(row.get("audienceWatchRatio")), 4),
+                    "relative": round(_as_float(row.get("relativeRetentionPerformance")), 4),
+                    "started": _as_float(row.get("startedWatching")),
+                    "stopped": _as_float(row.get("stoppedWatching")),
+                }
+                for row in rows
+            ]
+
+        rows = query(
+            "traffic_sources",
+            dimensions="insightTrafficSourceType",
+            metrics="views,estimatedMinutesWatched",
+            sort="-views",
+        )
+        if rows is not None:
+            out["traffic_sources"] = _labelled_rows(rows, "insightTrafficSourceType", YOUTUBE_TRAFFIC_SOURCE_LABELS)
+            details: dict[str, list[dict]] = {}
+            with_views = {row["key"] for row in out["traffic_sources"] if row["views"] > 0}
+            for source in TRAFFIC_DETAIL_SOURCES:
+                if source not in with_views:
+                    continue
+                detail = query(
+                    f"traffic_detail_{source}",
+                    filters=f"{video_filter};insightTrafficSourceType=={source}",
+                    dimensions="insightTrafficSourceDetail",
+                    metrics="views,estimatedMinutesWatched",
+                    sort="-views",
+                    maxResults=25,
+                )
+                if detail is not None:
+                    details[source] = _labelled_rows(detail, "insightTrafficSourceDetail", {})
+            out["traffic_details"] = details
+
+        rows = query(
+            "playback_locations",
+            dimensions="insightPlaybackLocationType",
+            metrics="views,estimatedMinutesWatched",
+            sort="-views",
+        )
+        if rows is not None:
+            out["playback_locations"] = _labelled_rows(rows, "insightPlaybackLocationType", PLAYBACK_LOCATION_LABELS)
+
+        rows = query("devices", dimensions="deviceType,operatingSystem", metrics="views,estimatedMinutesWatched")
+        if rows is not None:
+            out["devices"] = _labelled_rows(_summed(rows, "deviceType"), "deviceType", DEVICE_TYPE_LABELS)
+            out["operating_systems"] = _labelled_rows(
+                _summed(rows, "operatingSystem"), "operatingSystem", OPERATING_SYSTEM_LABELS
+            )
+
+        rows = query(
+            "countries",
+            dimensions="country",
+            metrics="views,estimatedMinutesWatched,averageViewDuration",
+            sort="-views",
+            maxResults=50,
+        )
+        if rows is not None:
+            out["countries"] = _labelled_rows(rows, "country", {})
+            durations = {str(raw.get("country")): _as_float(raw.get("averageViewDuration")) for raw in rows}
+            for row in out["countries"]:
+                row["average_view_duration"] = durations.get(row["key"], 0.0)
+
+        rows = query("demographics", dimensions="ageGroup,gender", metrics="viewerPercentage")
+        if rows is not None:
+            out["demographics"] = youtube_age_gender(rows)
+        return out
+
+    # ------------------------------------------------------------------
     # Token management
     # ------------------------------------------------------------------
 
@@ -2061,6 +2235,443 @@ YOUTUBE_TRAFFIC_SOURCE_LABELS = {
 }
 
 YOUTUBE_GENDER_LABELS = {"female": "Female", "male": "Male", "user_specified": "Other"}
+
+# ---------------------------------------------------------------------------
+# Read-back (DROIX): videos.list parts and the per-video Analytics reports
+# ---------------------------------------------------------------------------
+
+# Every videos.list part with something to show about one of our own videos.
+# Not asked for: ``id`` (always returned), ``liveStreamingDetails`` (no live
+# streams here) and ``brandPartner``.
+VIDEO_READBACK_PARTS = (
+    "snippet,status,contentDetails,statistics,processingDetails,fileDetails,suggestions,"
+    "localizations,topicDetails,recordingDetails,player,paidProductPlacementDetails"
+)
+# The parts anyone may read, for the rare video the grant can't read in full.
+VIDEO_PUBLIC_PARTS = "snippet,status,contentDetails,statistics,localizations,topicDetails,recordingDetails,player"
+
+# "Basic user activity" with a video filter: the lifetime numbers.
+VIDEO_TOTAL_METRICS = (
+    "views",
+    "estimatedMinutesWatched",
+    "averageViewDuration",
+    "averageViewPercentage",
+    "likes",
+    "dislikes",
+    "comments",
+    "shares",
+    "subscribersGained",
+    "subscribersLost",
+    "videosAddedToPlaylists",
+    "videosRemovedFromPlaylists",
+)
+# Same report, asked separately so a refusal of the newer metrics can't cost
+# the totals above. YouTube's API has no end screen metrics.
+VIDEO_CARD_METRICS = (
+    "engagedViews",
+    "cardImpressions",
+    "cardClicks",
+    "cardClickRate",
+    "cardTeaserImpressions",
+    "cardTeaserClicks",
+    "cardTeaserClickRate",
+)
+VIDEO_DAILY_METRICS = ("views", "estimatedMinutesWatched", "likes", "subscribersGained", "subscribersLost")
+# Traffic sources broken down further ("Traffic source detail", <= 25 rows):
+# search terms, suggesting videos, external sites.
+TRAFFIC_DETAIL_SOURCES = ("YT_SEARCH", "RELATED_VIDEO", "EXT_URL")
+
+PLAYBACK_LOCATION_LABELS = {
+    "BROWSE": "Browse features",
+    "CHANNEL": "Channel page",
+    "EMBEDDED": "Embedded on other sites",
+    "EXTERNAL_APP": "External apps",
+    "IMMERSIVE_LIVE_FEED": "Live feed",
+    "MOBILE": "Mobile site",
+    "SEARCH": "Search results",
+    "SHORTS_FEED": "Shorts feed",
+    "WATCH": "Watch page",
+    "YT_OTHER": "Other YouTube pages",
+}
+DEVICE_TYPE_LABELS = {
+    "DESKTOP": "Computer",
+    "GAME_CONSOLE": "Game console",
+    "MOBILE": "Phone",
+    "TABLET": "Tablet",
+    "TV": "TV",
+    "AUTOMOTIVE": "Car",
+    "WEARABLE": "Wearable",
+    "UNKNOWN_PLATFORM": "Unknown",
+}
+OPERATING_SYSTEM_LABELS = {
+    "ANDROID": "Android",
+    "IOS": "iOS",
+    "MACINTOSH": "macOS",
+    "WINDOWS": "Windows",
+    "LINUX": "Linux",
+    "CHROMECAST": "Chromecast",
+    "SMART_TV": "Smart TV",
+    "PLAYSTATION": "PlayStation",
+    "XBOX": "Xbox",
+    "WEBOS": "webOS",
+    "TIZEN": "Tizen",
+    "OTHER": "Other",
+}
+
+# Human text for the codes in the status / processingDetails / suggestions
+# parts (videos resource reference).
+UPLOAD_FAILURE_REASONS = {
+    "codec": "the file uses a codec YouTube doesn't support",
+    "conversion": "YouTube couldn't convert the video",
+    "emptyFile": "the file is empty",
+    "invalidFile": "the file isn't a valid video",
+    "tooSmall": "the file is too small",
+    "uploadAborted": "the upload was cancelled",
+}
+REJECTION_REASONS = {
+    "claim": "a copyright claim",
+    "copyright": "copyright",
+    "duplicate": "it duplicates another upload",
+    "inappropriate": "inappropriate content",
+    "legal": "a legal reason",
+    "length": "its length",
+    "termsOfUse": "a Terms of Service violation",
+    "trademark": "trademark",
+    "uploaderAccountClosed": "the channel was closed",
+    "uploaderAccountSuspended": "the channel was suspended",
+}
+PROCESSING_FAILURE_REASONS = {
+    "other": "processing failed",
+    "streamingFailed": "streaming failed",
+    "transcodeFailed": "transcoding failed",
+    "uploadFailed": "the upload failed",
+}
+SUGGESTION_LABELS = {
+    # processingErrors
+    "archiveFile": "The file is an archive, not a video.",
+    "audioFile": "The file is audio only.",
+    "docFile": "The file is a document.",
+    "imageFile": "The file is an image.",
+    "notAVideoFile": "The file isn't a video.",
+    "projectFile": "The file is a video project, not a rendered video.",
+    # processingWarnings
+    "hasEditlist": "The file has an edit list; YouTube may ignore it.",
+    "inconsistentResolution": "The resolution changes during the video.",
+    "problematicAudioCodec": "The audio codec may cause problems.",
+    "problematicVideoCodec": "The video codec may cause problems.",
+    "unknownAudioCodec": "YouTube doesn't recognise the audio codec.",
+    "unknownContainer": "YouTube doesn't recognise the container.",
+    "unknownVideoCodec": "YouTube doesn't recognise the video codec.",
+    # processingHints
+    "nonStreamableMov": "The MOV file isn't streamable (moov atom at the end).",
+    "sendBestQualityVideo": "A higher quality original is available; upload it for the best result.",
+    # editorSuggestions
+    "audioQuietAudioSwap": "The audio is very quiet.",
+    "videoAutoLevels": "Auto levels would improve the picture.",
+    "videoCrop": "Cropping would remove black bars.",
+    "videoStabilize": "Stabilisation would help.",
+}
+
+_ISO_DURATION_RE = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?$")
+
+
+def iso_duration_seconds(value) -> int | None:
+    """``PT1H2M3S`` -> 3723; None when unparseable."""
+    match = _ISO_DURATION_RE.match(str(value or ""))
+    if not match or not any(match.groups()):
+        return None
+    days, hours, minutes, seconds = match.groups()
+    return int(int(days or 0) * 86400 + int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0))
+
+
+def _optional_int(value) -> int | None:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _optional_bool(value) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.lower() in ("true", "false"):
+        return value.lower() == "true"
+    return None
+
+
+def _best_thumbnail(thumbnails: dict) -> str:
+    for size in ("maxres", "standard", "high", "medium", "default"):
+        url = (thumbnails.get(size) or {}).get("url")
+        if url:
+            return url
+    return ""
+
+
+def youtube_embed_html(video_id: str, api_embed_html: str = "") -> str:
+    """The ``<iframe>`` to paste into a blog post.
+
+    YouTube's own ``player.embedHtml`` when we have it (its ``src`` is
+    protocol-relative, so it is made ``https:``), else the standard embed.
+    """
+    if api_embed_html:
+        return api_embed_html.replace('src="//', 'src="https://')
+    if not video_id:
+        return ""
+    return (
+        f'<iframe width="560" height="315" src="https://www.youtube.com/embed/{video_id}" '
+        'title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; '
+        'encrypted-media; gyroscope; picture-in-picture; web-share" '
+        'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>'
+    )
+
+
+def youtube_video_readback(item: dict) -> dict:
+    """A ``videos.list`` item as BrightBean stores and shows it.
+
+    Every part is optional: a part YouTube left out (owner-only data not yet
+    available, an unprocessed upload) simply has no key, never zeros.
+    """
+    snippet = item.get("snippet") or {}
+    status = item.get("status") or {}
+    content = item.get("contentDetails") or {}
+    stats = item.get("statistics") or {}
+    processing = item.get("processingDetails") or {}
+    files = item.get("fileDetails") or {}
+    suggestions = item.get("suggestions") or {}
+    topics = item.get("topicDetails") or {}
+    player = item.get("player") or {}
+    paid = item.get("paidProductPlacementDetails") or {}
+    out: dict = {"video_id": item.get("id") or "", "parts": sorted(key for key in item if key not in ("kind", "etag"))}
+
+    if snippet:
+        thumbnails = snippet.get("thumbnails") or {}
+        out["snippet"] = {
+            "title": html.unescape(snippet.get("title") or ""),
+            "description": snippet.get("description") or "",
+            "tags": list(snippet.get("tags") or []),
+            "category_id": snippet.get("categoryId") or "",
+            "default_language": snippet.get("defaultLanguage") or "",
+            "default_audio_language": snippet.get("defaultAudioLanguage") or "",
+            "published_at": snippet.get("publishedAt") or "",
+            "channel_id": snippet.get("channelId") or "",
+            "live_broadcast_content": snippet.get("liveBroadcastContent") or "",
+            "thumbnail_url": _best_thumbnail(thumbnails),
+            "thumbnails": {
+                size: {"url": t.get("url", ""), "width": t.get("width"), "height": t.get("height")}
+                for size, t in thumbnails.items()
+                if isinstance(t, dict)
+            },
+        }
+    if status:
+        out["status"] = {
+            "upload_status": status.get("uploadStatus") or "",
+            "failure_reason": status.get("failureReason") or "",
+            "rejection_reason": status.get("rejectionReason") or "",
+            "privacy_status": status.get("privacyStatus") or "",
+            "publish_at": status.get("publishAt") or "",
+            "license": status.get("license") or "",
+            "embeddable": status.get("embeddable"),
+            "public_stats_viewable": status.get("publicStatsViewable"),
+            "made_for_kids": status.get("madeForKids"),
+            "self_declared_made_for_kids": status.get("selfDeclaredMadeForKids"),
+            "contains_synthetic_media": status.get("containsSyntheticMedia"),
+        }
+    if content:
+        rating = dict(content.get("contentRating") or {})
+        restriction = content.get("regionRestriction") or {}
+        out["content"] = {
+            "duration": content.get("duration") or "",
+            "duration_seconds": iso_duration_seconds(content.get("duration")),
+            "dimension": content.get("dimension") or "",
+            "definition": content.get("definition") or "",
+            "caption": _optional_bool(content.get("caption")),
+            "licensed_content": content.get("licensedContent"),
+            "projection": content.get("projection") or "",
+            "has_custom_thumbnail": content.get("hasCustomThumbnail"),
+            "region_restriction": {
+                key: list(restriction[key]) for key in ("allowed", "blocked") if isinstance(restriction.get(key), list)
+            },
+            "content_rating": rating,
+            "age_restricted": rating.get("ytRating") == "ytAgeRestricted",
+        }
+    if stats:
+        out["statistics"] = {
+            key: _optional_int(stats[api_key])
+            for api_key, key in (
+                ("viewCount", "views"),
+                ("likeCount", "likes"),
+                ("dislikeCount", "dislikes"),
+                ("favoriteCount", "favorites"),
+                ("commentCount", "comments"),
+            )
+            if api_key in stats
+        }
+    if processing:
+        progress = processing.get("processingProgress") or {}
+        total = _optional_int(progress.get("partsTotal"))
+        done = _optional_int(progress.get("partsProcessed"))
+        out["processing"] = {
+            "status": processing.get("processingStatus") or "",
+            "parts_total": total,
+            "parts_processed": done,
+            "percent": max(0, min(100, int(done * 100 / total))) if total and done is not None else None,
+            "time_left_ms": _optional_int(progress.get("timeLeftMs")),
+            "failure_reason": processing.get("processingFailureReason") or "",
+            "file_details_availability": processing.get("fileDetailsAvailability") or "",
+            "processing_issues_availability": processing.get("processingIssuesAvailability") or "",
+            "tag_suggestions_availability": processing.get("tagSuggestionsAvailability") or "",
+            "editor_suggestions_availability": processing.get("editorSuggestionsAvailability") or "",
+            "thumbnails_availability": processing.get("thumbnailsAvailability") or "",
+        }
+    if files:
+        out["file"] = {
+            "file_name": files.get("fileName") or "",
+            "file_size": _optional_int(files.get("fileSize")),
+            "file_type": files.get("fileType") or "",
+            "container": files.get("container") or "",
+            "duration_ms": _optional_int(files.get("durationMs")),
+            "bitrate_bps": _optional_int(files.get("bitrateBps")),
+            "creation_time": files.get("creationTime") or "",
+            "video_streams": [
+                {
+                    "width": _optional_int(s.get("widthPixels")),
+                    "height": _optional_int(s.get("heightPixels")),
+                    "fps": s.get("frameRateFps"),
+                    "aspect_ratio": s.get("aspectRatio"),
+                    "codec": s.get("codec") or "",
+                    "bitrate_bps": _optional_int(s.get("bitrateBps")),
+                    "rotation": s.get("rotation") or "",
+                    "vendor": s.get("vendor") or "",
+                }
+                for s in files.get("videoStreams") or []
+            ],
+            "audio_streams": [
+                {
+                    "channels": _optional_int(s.get("channelCount")),
+                    "codec": s.get("codec") or "",
+                    "bitrate_bps": _optional_int(s.get("bitrateBps")),
+                    "vendor": s.get("vendor") or "",
+                }
+                for s in files.get("audioStreams") or []
+            ],
+        }
+    if suggestions:
+        out["suggestions"] = {
+            key: list(suggestions.get(api_key) or [])
+            for api_key, key in (
+                ("processingErrors", "processing_errors"),
+                ("processingWarnings", "processing_warnings"),
+                ("processingHints", "processing_hints"),
+                ("editorSuggestions", "editor_suggestions"),
+            )
+        }
+        out["suggestions"]["tag_suggestions"] = [
+            {"tag": t.get("tag") or "", "category_restricts": list(t.get("categoryRestricts") or [])}
+            for t in suggestions.get("tagSuggestions") or []
+            if t.get("tag")
+        ]
+    if "localizations" in item:
+        out["localizations"] = {
+            lang: {"title": (loc or {}).get("title") or "", "description": (loc or {}).get("description") or ""}
+            for lang, loc in (item.get("localizations") or {}).items()
+        }
+    if topics:
+        out["topic_categories"] = list(topics.get("topicCategories") or [])
+    if "recordingDetails" in item:
+        out["recording_date"] = (item.get("recordingDetails") or {}).get("recordingDate") or ""
+    if player:
+        out["player"] = {
+            "embed_html": player.get("embedHtml") or "",
+            "embed_width": _optional_int(player.get("embedWidth")),
+            "embed_height": _optional_int(player.get("embedHeight")),
+        }
+    if paid:
+        out["has_paid_product_placement"] = paid.get("hasPaidProductPlacement")
+    return out
+
+
+def youtube_caption_readback(items: list[dict]) -> list[dict]:
+    """``captions.list`` items (ASR tracks included) as stored, auto tracks last."""
+    out = []
+    for item in items or []:
+        snippet = item.get("snippet") or {}
+        out.append(
+            {
+                "id": item.get("id") or "",
+                "language": snippet.get("language") or "",
+                "name": snippet.get("name") or "",
+                "track_kind": snippet.get("trackKind") or "standard",
+                "automatic": str(snippet.get("trackKind") or "").lower() == "asr",
+                "audio_track_type": snippet.get("audioTrackType") or "",
+                "is_cc": bool(snippet.get("isCC")),
+                "is_draft": bool(snippet.get("isDraft")),
+                "is_auto_synced": bool(snippet.get("isAutoSynced")),
+                "is_large": bool(snippet.get("isLarge")),
+                "is_easy_reader": bool(snippet.get("isEasyReader")),
+                "status": snippet.get("status") or "",
+                "failure_reason": snippet.get("failureReason") or "",
+                "last_updated": snippet.get("lastUpdated") or "",
+            }
+        )
+    out.sort(key=lambda t: (t["automatic"], t["language"], t["name"]))
+    return out
+
+
+def _analytics_error_text(exc: Exception) -> str:
+    """The first Google error message of a failed report, short."""
+    body = getattr(exc, "raw_response", None) or {}
+    error = body.get("error") if isinstance(body, dict) else None
+    message = error.get("message") if isinstance(error, dict) else ""
+    return (message or str(exc) or type(exc).__name__)[:300]
+
+
+def _numeric_row(row: dict, metrics) -> dict:
+    """``{metric: float}`` for the metrics the row actually carries."""
+    out = {}
+    for metric in metrics:
+        value = row.get(metric)
+        if value is None:
+            continue
+        try:
+            out[metric] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _summed(rows: list[dict], dimension: str) -> list[dict]:
+    """Collapse rows to one per ``dimension`` value, summing views and minutes."""
+    totals: dict[str, dict] = {}
+    for row in rows:
+        key = str(row.get(dimension) or "")
+        if not key:
+            continue
+        entry = totals.setdefault(key, {dimension: key, "views": 0.0, "estimatedMinutesWatched": 0.0})
+        entry["views"] += _as_float(row.get("views"))
+        entry["estimatedMinutesWatched"] += _as_float(row.get("estimatedMinutesWatched"))
+    return list(totals.values())
+
+
+def _labelled_rows(rows: list[dict], dimension: str, labels: dict) -> list[dict]:
+    """``[{key, label, views, watch_minutes, share}]``, most viewed first."""
+    out = []
+    for row in rows:
+        key = str(row.get(dimension) or "")
+        if not key:
+            continue
+        out.append(
+            {
+                "key": key,
+                "label": labels.get(key) or (key.replace("_", " ").capitalize() if labels else key),
+                "views": _as_int(row.get("views")),
+                "watch_minutes": _as_int(row.get("estimatedMinutesWatched")),
+            }
+        )
+    out.sort(key=lambda r: r["views"], reverse=True)
+    total = sum(r["views"] for r in out)
+    for r in out:
+        r["share"] = round(r["views"] * 100 / total, 1) if total else 0.0
+    return out
 
 
 def _as_int(value) -> int:

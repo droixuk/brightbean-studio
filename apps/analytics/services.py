@@ -636,7 +636,7 @@ def all_posts_for(
             status=PlatformPost.Status.PUBLISHED,
             published_at__isnull=False,
         )
-        .select_related("post")
+        .select_related("post", "social_account")
         .prefetch_related("post__media_attachments__media_asset")
         .order_by("-published_at")
     )

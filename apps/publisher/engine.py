@@ -53,7 +53,7 @@ from providers import VIDEO_POST_TYPES, get_provider
 from providers.exceptions import ProviderError, PublishError, RateLimitError
 from providers.types import PostType, PublishContent, PublishState
 
-from . import youtube_followups, youtube_publish_at, youtube_video
+from . import youtube_followups, youtube_publish_at, youtube_readback, youtube_video
 from .models import PublishLog, RateLimitState
 
 logger = logging.getLogger(__name__)
@@ -689,6 +689,8 @@ class PublishEngine:
                     # YouTube captions and playlists need the video id; queue
                     # them now. Never raises, for the same reason as above.
                     youtube_followups.request_followups(platform_post)
+                    # Read the new video back (processing, state) on the next sweep.
+                    youtube_readback.request_soon(platform_post)
 
                 # One writer for the log and the rate-limit state, whichever path
                 # we took — duplicating this block is how the async copy drifted
@@ -737,7 +739,9 @@ class PublishEngine:
                 duration_ms=duration_ms,
             )
 
-            user_message = friendly_publish_error(e)
+            # A failure that wrote its own sentence for the team (the unlisted
+            # video that didn't go public) keeps it.
+            user_message = getattr(e, "user_message", None) or friendly_publish_error(e)
             if getattr(e, "retryable", True) and not _refused_a_live_token(platform_post.social_account, e):
                 self._schedule_retry(
                     platform_post,
@@ -765,8 +769,12 @@ class PublishEngine:
         attempt — or the normal upload at the scheduled time — still happens.
         """
         start_time = time.monotonic()
+        # "Unlisted until launch": unlisted now, no publishAt (YouTube takes one
+        # only on a private video); BrightBean makes it public at the due time.
+        unlisted = youtube_publish_at.schedule_mode(platform_post) == youtube_publish_at.UPLOAD_UNLISTED
+        overrides = {"privacy_status": "unlisted"} if unlisted else {"publish_at": publish_at}
         try:
-            result = self._dispatch_to_provider(platform_post, extra_overrides={"publish_at": publish_at})
+            result = self._dispatch_to_provider(platform_post, extra_overrides=overrides)
         except Exception as e:
             PublishLog.objects.create(
                 platform_post=platform_post,
@@ -788,18 +796,39 @@ class PublishEngine:
             )
             return False
         # Recorded first: it is the only thing that stops a second upload.
-        youtube_publish_at.record_state(platform_post, video_id=video_id, publish_at=publish_at, set_handle=True)
+        if unlisted:
+            youtube_publish_at.record_state(
+                platform_post,
+                video_id=video_id,
+                publish_at=None,
+                set_handle=True,
+                mode=youtube_publish_at.UPLOAD_UNLISTED,
+                privacy="unlisted",
+            )
+        else:
+            youtube_publish_at.record_state(platform_post, video_id=video_id, publish_at=publish_at, set_handle=True)
         if result.get("youtube_thumbnail"):
             youtube_video.after_upload(platform_post, result["youtube_thumbnail"])
-        logger.info("Uploaded PlatformPost %s to YouTube as %s, public at %s", platform_post.id, video_id, publish_at)
+        logger.info(
+            "Uploaded PlatformPost %s to YouTube as %s (%s), public at %s",
+            platform_post.id,
+            video_id,
+            "unlisted" if unlisted else "private",
+            publish_at,
+        )
         # Captions and playlists go on while the video is still private.
         youtube_followups.request_followups(platform_post)
+        youtube_readback.request_soon(platform_post)
         try:
             PublishLog.objects.create(
                 platform_post=platform_post,
                 attempt_number=platform_post.retry_count + 1,
                 status_code=result.get("status_code", 200),
-                response_body=f"Uploaded early as {video_id}; YouTube publishes it at {publish_at.isoformat()}",
+                response_body=(
+                    f"Uploaded early as {video_id}, unlisted; BrightBean makes it public at {publish_at.isoformat()}"
+                    if unlisted
+                    else f"Uploaded early as {video_id}; YouTube publishes it at {publish_at.isoformat()}"
+                ),
                 duration_ms=int((time.monotonic() - start_time) * 1000),
             )
         except Exception:
@@ -839,6 +868,8 @@ class PublishEngine:
         state = youtube_publish_at.early_upload(platform_post)
         if state is None:
             return None
+        if state.unlisted_mode:
+            return self._make_unlisted_video_public(platform_post, state)
 
         now = timezone.now()
         if state.publish_at is not None and state.publish_at <= now:
@@ -862,6 +893,85 @@ class PublishEngine:
             "published_at": published_at,
             "status_code": 200,
         }
+
+    def _make_unlisted_video_public(self, platform_post, state):
+        """At the due time, make an "unlisted until launch" video public (DROIX).
+
+        ``videos.update`` part=status with the post's privacy (public unless it
+        asked for another), sending the other writable status fields back as
+        they are (``update_video_status`` reads them first: part=status
+        replaces them all). Then ``videos.list`` confirms YouTube took it.
+
+        A failure re-raises (with ``user_message`` attached); the publish path's
+        retry ladder (``RETRY_BACKOFF``, ``MAX_RETRIES``) tries again and the
+        last failure fails the row. Every failure is loud: ``publish_error``
+        says the video is still unlisted, and the author is told on the first
+        one, because a video stuck on unlisted is a missed launch.
+        """
+        privacy = (platform_post.platform_extra or {}).get("privacy_status") or "public"
+        try:
+            provider, access_token = _provider_and_access_token(platform_post.social_account)
+            provider.update_video_status(access_token, state.video_id, privacy_status=privacy, publish_at=None)
+            now_on_youtube = (provider.get_video_status(access_token, state.video_id) or {}).get("privacyStatus")
+            if now_on_youtube != privacy:
+                raise PublishError(
+                    f"YouTube still reports the video as {now_on_youtube or 'unknown'} after the update",
+                    platform="YouTube",
+                    retryable=True,
+                )
+        except Exception as exc:
+            message = (
+                f"The YouTube video is still unlisted: making it {privacy} at the scheduled time failed "
+                f"({friendly_publish_error(exc)}) BrightBean tries again; make it {privacy} in YouTube Studio "
+                "if the launch can't wait."
+            )[:2000]
+            if platform_post.retry_count == 0:
+                self._notify_unlisted_launch_failed(platform_post, message)
+            # Re-raised as itself, so a spent quota still waits for its reset
+            # and a refused grant is still not retried; the sentence rides along.
+            exc.user_message = message
+            raise
+
+        youtube_publish_at.record_state(
+            platform_post,
+            video_id=state.video_id,
+            publish_at=None,
+            set_handle=False,
+            mode=youtube_publish_at.UPLOAD_UNLISTED,
+            privacy=privacy,
+        )
+        return {
+            "success": True,
+            "platform_post_id": state.video_id,
+            "url": youtube_publish_at.watch_url(state.video_id),
+            "response": {},
+            "async_publish": False,
+            "published_at": timezone.now(),
+            "status_code": 200,
+        }
+
+    @staticmethod
+    def _notify_unlisted_launch_failed(platform_post, message):
+        try:
+            from apps.notifications.engine import notify
+            from apps.notifications.models import EventType
+
+            author = platform_post.post.author
+            if author:
+                notify(
+                    author,
+                    EventType.POST_FAILED,
+                    title="YouTube video still unlisted at its launch time",
+                    body=message,
+                    data={
+                        "post_id": str(platform_post.post_id),
+                        "platform_post_id": str(platform_post.id),
+                        "platform": "youtube",
+                        **youtube_video.notification_links(platform_post),
+                    },
+                )
+        except Exception:
+            logger.exception("Could not notify the author that PlatformPost %s is still unlisted", platform_post.id)
 
     @staticmethod
     def _drop_queue_entry(platform_post):
@@ -1300,6 +1410,13 @@ class PublishEngine:
                     "post_id": str(platform_post.post_id),
                     "platform_post_id": str(platform_post.id),
                     "platform": platform_post.social_account.platform,
+                    # A YouTube video already up (an "upload now" whose schedule
+                    # change failed) is linked from the notification (DROIX).
+                    **(
+                        youtube_video.notification_links(platform_post)
+                        if platform_post.social_account.platform == "youtube"
+                        else {}
+                    ),
                 },
             )
         except Exception:

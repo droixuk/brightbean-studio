@@ -1,0 +1,73 @@
+{% comment %}
+A YouTube post's video (DROIX): state badge, Watch / Studio links, copy URL and embed code.
+
+Context: ``yt`` (apps.publisher.youtube_readback.video_state, via
+``{% youtube_video_state pp as yt %}``); optional ``variant``:
+  "badge" — the pill only (inside a link, e.g. a calendar chip);
+  "full"  — pill, links, and the URL and embed code shown in fields;
+  default — pill, links and copy buttons (lists, tables, cards).
+Clicks never reach the row or card around it (``@click.stop``).
+{% endcomment %}
+{% if yt %}
+{% if variant == "badge" %}
+<span class="inline-block flex-shrink-0 px-1 rounded-full text-[10px] font-semibold leading-4 whitespace-nowrap
+    {% if yt.tone == 'green' %}bg-emerald-50 text-emerald-700{% elif yt.tone == 'amber' %}bg-amber-50 text-amber-700{% elif yt.tone == 'blue' %}bg-sky-50 text-sky-700{% elif yt.tone == 'red' %}bg-red-50 text-red-700{% elif yt.tone == 'violet' %}bg-violet-50 text-violet-700{% else %}bg-stone-100 text-stone-600{% endif %}"
+      title="YouTube: {{ yt.label }}{% if yt.detail %} — {{ yt.detail }}{% endif %}{% if yt.watch_url %} · {{ yt.watch_url }}{% endif %}"
+      data-yt-state="{{ yt.state }}">{{ yt.chip_label }}</span>
+{% else %}
+<div class="yt-video-state {% if variant == 'full' %}flex flex-1 w-full{% else %}inline-flex{% endif %} flex-col gap-1 min-w-0" data-yt-state="{{ yt.state }}"
+     x-data="{ copied: '', copy(what, text) { navigator.clipboard.writeText(text).then(() => { this.copied = what; setTimeout(() => this.copied = '', 1500) }) } }"
+     @click.stop>
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold">
+        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full whitespace-nowrap
+            {% if yt.tone == 'green' %}bg-emerald-50 text-emerald-700{% elif yt.tone == 'amber' %}bg-amber-50 text-amber-700{% elif yt.tone == 'blue' %}bg-sky-50 text-sky-700{% elif yt.tone == 'red' %}bg-red-50 text-red-700{% elif yt.tone == 'violet' %}bg-violet-50 text-violet-700{% else %}bg-stone-100 text-stone-600{% endif %}"
+              title="{% if yt.live %}As YouTube reported it{% if yt.synced_at %} at {{ yt.synced_at|date:'j M, H:i' }} UTC{% endif %}{% else %}From BrightBean's record; not read from YouTube yet{% endif %}">
+            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M23.5 6.2a3 3 0 00-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 00.5 6.2 31 31 0 000 12a31 31 0 00.5 5.8 3 3 0 002.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 002.1-2.1A31 31 0 0024 12a31 31 0 00-.5-5.8zM9.6 15.6V8.4l6.3 3.6-6.3 3.6z"/></svg>
+            {{ yt.label }}
+        </span>
+        {% if yt.watch_url %}
+        <a href="{{ yt.watch_url }}" target="_blank" rel="noopener noreferrer" data-no-drawer class="text-stone-600 hover:text-orange-600 whitespace-nowrap">Watch ↗</a>
+        <a href="{{ yt.studio_url }}" target="_blank" rel="noopener noreferrer" data-no-drawer class="text-stone-600 hover:text-orange-600 whitespace-nowrap">Studio ↗</a>
+        {% if variant != "full" %}
+        <button type="button" class="text-stone-500 hover:text-orange-600 whitespace-nowrap cursor-pointer" data-copy="{{ yt.watch_url }}"
+                @click.prevent="copy('url', $el.dataset.copy)" title="{{ yt.watch_url }}"
+                x-text="copied === 'url' ? 'Copied ✓' : 'Copy URL'">Copy URL</button>
+        <button type="button" class="text-stone-500 hover:text-orange-600 whitespace-nowrap cursor-pointer" data-copy="{{ yt.embed_html }}"
+                @click.prevent="copy('embed', $el.dataset.copy)" title="Copy the embed code for a blog post"
+                x-text="copied === 'embed' ? 'Copied ✓' : 'Copy embed'">Copy embed</button>
+        {% endif %}
+        {% endif %}
+    </div>
+    {% if yt.detail %}<p class="text-[11px] leading-snug {% if yt.tone == 'red' %}text-red-600{% else %}text-stone-500{% endif %}">{{ yt.detail }}</p>{% endif %}
+    {% if variant == "full" and yt.watch_url %}
+    <div class="grid gap-1.5 mt-1">
+        <label class="flex items-center gap-2 text-[11px] text-stone-500">
+            <span class="w-12 flex-shrink-0 font-semibold">URL</span>
+            <input type="text" readonly value="{{ yt.watch_url }}" @focus="$el.select()" data-yt-url
+                   class="flex-1 min-w-0 px-2 py-1 rounded-md border border-stone-200 bg-stone-50 text-xs text-stone-800 font-mono">
+            <button type="button" class="px-2 py-1 rounded-md border border-stone-200 text-stone-600 hover:border-orange-400 hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                    data-copy="{{ yt.watch_url }}" @click.prevent="copy('url', $el.dataset.copy)"
+                    x-text="copied === 'url' ? 'Copied ✓' : 'Copy'">Copy</button>
+        </label>
+        <label class="flex items-center gap-2 text-[11px] text-stone-500">
+            <span class="w-12 flex-shrink-0 font-semibold">Short</span>
+            <input type="text" readonly value="{{ yt.short_url }}" @focus="$el.select()"
+                   class="flex-1 min-w-0 px-2 py-1 rounded-md border border-stone-200 bg-stone-50 text-xs text-stone-800 font-mono">
+            <button type="button" class="px-2 py-1 rounded-md border border-stone-200 text-stone-600 hover:border-orange-400 hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                    data-copy="{{ yt.short_url }}" @click.prevent="copy('short', $el.dataset.copy)"
+                    x-text="copied === 'short' ? 'Copied ✓' : 'Copy'">Copy</button>
+        </label>
+        <label class="flex items-start gap-2 text-[11px] text-stone-500">
+            <span class="w-12 flex-shrink-0 font-semibold pt-1">Embed</span>
+            <textarea readonly rows="2" @focus="$el.select()" data-yt-embed
+                      class="flex-1 min-w-0 px-2 py-1 rounded-md border border-stone-200 bg-stone-50 text-[11px] text-stone-800 font-mono resize-none">{{ yt.embed_html }}</textarea>
+            <button type="button" class="px-2 py-1 rounded-md border border-stone-200 text-stone-600 hover:border-orange-400 hover:text-orange-600 cursor-pointer whitespace-nowrap"
+                    data-copy="{{ yt.embed_html }}" @click.prevent="copy('embed', $el.dataset.copy)"
+                    x-text="copied === 'embed' ? 'Copied ✓' : 'Copy'">Copy</button>
+        </label>
+        {% if yt.link_works and not yt.is_public %}<p class="text-[11px] text-stone-400">Unlisted: the link and embed already work for anyone who has them.</p>{% elif not yt.link_works %}<p class="text-[11px] text-stone-400">The link and embed work for viewers once the video is public.</p>{% endif %}
+    </div>
+    {% endif %}
+</div>
+{% endif %}
+{% endif %}

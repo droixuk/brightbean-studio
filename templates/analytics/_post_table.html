@@ -1,4 +1,4 @@
-{% load analytics_extras %}
+{% load analytics_extras youtube_video_tags %}
 <div id="analytics-post-table">
     {# Toolbar #}
     <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--neutral-100);">
@@ -74,7 +74,7 @@
                     </th>
                     {% endfor %}
                     {% endwith %}
-                    {% if show_permalink %}<th style="cursor: default;"><span class="sr-only">Link</span></th>{% endif %}
+                    {% if show_permalink or active_account.platform == "youtube" %}<th style="cursor: default;">{% if active_account.platform == "youtube" %}On YouTube{% else %}<span class="sr-only">Link</span>{% endif %}</th>{% endif %}
                 </tr>
             </thead>
             <tbody>
@@ -98,7 +98,9 @@
                     {% for ml in table.metric_labels %}
                     <td class="{% if ml.key == table.sort_key %}sort-col{% endif %}">{% if active_account.platform == "youtube" %}{{ r.stats|get_item:ml.key|fmt_metric:ml.kind }}{% else %}{{ r.stats|get_stat:ml.key|fmt_metric:ml.kind }}{% endif %}</td>
                     {% endfor %}
-                    {% if show_permalink %}
+                    {% if active_account.platform == "youtube" %}
+                    <td style="font-family: inherit;">{% youtube_video_state r.post as yt %}{% include "partials/_youtube_video_state.html" with yt=yt %}</td>
+                    {% elif show_permalink %}
                     <td>{% if r.post.permalink %}<a href="{{ r.post.permalink }}" target="_blank" rel="noopener noreferrer" data-no-drawer style="font-family: inherit; font-size: 0.75rem; font-weight: 600; color: var(--primary); text-decoration: none;">View on platform ↗</a>{% endif %}</td>
                     {% endif %}
                 </tr>

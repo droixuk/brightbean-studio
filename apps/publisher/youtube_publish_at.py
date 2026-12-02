@@ -1,20 +1,39 @@
 """YouTube "upload now, go public at the scheduled time" (DROIX).
 
-Opt-in per YouTube ``PlatformPost`` with ``platform_extra["schedule_mode"] =
-"upload_now"``. Such a post is uploaded as soon as it is scheduled, private,
-with ``status.publishAt`` set to its scheduled time, and YouTube itself makes it
-public at that moment. The team gets the video's URL (and time for captions,
-dub tracks and 4K processing) before launch.
+Opt-in per YouTube ``PlatformPost`` with ``platform_extra["schedule_mode"]``.
+Such a post is uploaded as soon as it is scheduled, and the team gets the
+video's URL (and time for captions, dub tracks and 4K processing) before
+launch. Two modes:
+
+* ``"upload_unlisted"`` — "Unlisted until launch", the composer's default. The
+  video is uploaded **unlisted** with no publish time, so its link and embed
+  work at once (for the blog). At the scheduled time BrightBean itself makes
+  it public (``PublishEngine._finish_youtube_publish_at``: ``videos.update``
+  status, confirmed with ``videos.list``, retried, loud on failure). YouTube
+  only accepts ``publishAt`` on a private video, so it can't schedule this
+  one. Whether YouTube notifies subscribers when an unlisted video is made
+  public has not been verified.
+* ``"upload_now"`` — private with ``status.publishAt`` = the scheduled time;
+  YouTube makes it public itself. The link can't be watched until then.
 
 The post stays ``scheduled`` throughout; what has happened on YouTube is
 recorded in ``platform_extra`` (written by this module only):
 
 * ``publish_at_video_id`` — the uploaded video, kept across cancel and
   re-schedule so it is never uploaded twice.
-* ``uploaded_for_publish_at`` — the RFC 3339 UTC time YouTube will publish it
-  at; absent when the video is private with no publish time (cancelled).
-* ``publish_at_platform_post`` — the row the two above belong to. Clones copy
+* ``uploaded_for_publish_at`` — upload_now: the RFC 3339 UTC time YouTube will
+  publish it at; absent when the video is private with no publish time
+  (cancelled), and always absent for upload_unlisted.
+* ``publish_at_mode`` — the mode the video was uploaded under (absent = upload_now,
+  as before this key existed). It decides what happens to that video later,
+  whatever ``schedule_mode`` says now.
+* ``early_privacy`` — upload_unlisted: ``unlisted``, or ``private`` after a cancel.
+* ``publish_at_platform_post`` — the row the keys above belong to. Clones copy
   ``platform_extra``; a copy must not believe its source's video is its own.
+
+For an unlisted upload a re-schedule only moves BrightBean's time; nothing
+changes on YouTube. Cancelling makes it private (keeping the id); scheduling
+it again makes it unlisted again. Nothing here ever gives it a ``publishAt``.
 
 :func:`sync_publish_at` reconciles one row with YouTube (upload, move the
 publish time, or make it private on cancel). It runs as the background task
@@ -44,10 +63,14 @@ logger = logging.getLogger(__name__)
 
 SCHEDULE_MODE_KEY = "schedule_mode"
 UPLOAD_NOW = "upload_now"
+UPLOAD_UNLISTED = "upload_unlisted"
+EARLY_MODES = (UPLOAD_UNLISTED, UPLOAD_NOW)
 UPLOADED_FOR_KEY = "uploaded_for_publish_at"
 VIDEO_ID_KEY = "publish_at_video_id"
 OWNER_KEY = "publish_at_platform_post"
-STATE_KEYS = (UPLOADED_FOR_KEY, VIDEO_ID_KEY, OWNER_KEY)
+MODE_KEY = "publish_at_mode"
+PRIVACY_KEY = "early_privacy"
+STATE_KEYS = (UPLOADED_FOR_KEY, VIDEO_ID_KEY, OWNER_KEY, MODE_KEY, PRIVACY_KEY)
 
 # YouTube refuses a publishAt in the past, and one only minutes ahead leaves no
 # time for the upload itself. Closer than this, the post takes the normal path.
@@ -67,16 +90,29 @@ EARLY_UPLOAD_FAILED_PREFIX = "The early YouTube upload failed; it will be retrie
 @dataclass(frozen=True)
 class EarlyUpload:
     video_id: str
-    # When YouTube will make it public; None = private with no publish time.
+    # upload_now: when YouTube will make it public; None = private with no
+    # publish time. Always None for upload_unlisted.
     publish_at: datetime | None
+    mode: str = UPLOAD_NOW
+    # upload_unlisted: "unlisted", or "private" once cancelled.
+    privacy: str = ""
+
+    @property
+    def unlisted_mode(self) -> bool:
+        return self.mode == UPLOAD_UNLISTED
+
+
+def schedule_mode(platform_post) -> str:
+    """The early-upload mode this row asks for, or ""."""
+    if platform_post.social_account.platform != "youtube":
+        return ""
+    value = (platform_post.platform_extra or {}).get(SCHEDULE_MODE_KEY)
+    return value if value in EARLY_MODES else ""
 
 
 def wants_upload_now(platform_post) -> bool:
-    """Opted in: ``platform_extra["schedule_mode"] == "upload_now"`` on a YouTube row."""
-    return (
-        platform_post.social_account.platform == "youtube"
-        and (platform_post.platform_extra or {}).get(SCHEDULE_MODE_KEY) == UPLOAD_NOW
-    )
+    """Opted in to an early upload: ``schedule_mode`` is ``upload_unlisted`` or ``upload_now``."""
+    return bool(schedule_mode(platform_post))
 
 
 def is_managed(platform_post) -> bool:
@@ -106,7 +142,11 @@ def early_upload(platform_post) -> EarlyUpload | None:
     video_id = extra.get(VIDEO_ID_KEY)
     if not video_id or extra.get(OWNER_KEY) != str(platform_post.id):
         return None
-    return EarlyUpload(video_id=str(video_id), publish_at=_parse(extra.get(UPLOADED_FOR_KEY)))
+    mode = extra.get(MODE_KEY) if extra.get(MODE_KEY) in EARLY_MODES else UPLOAD_NOW
+    if mode == UPLOAD_UNLISTED:
+        privacy = extra.get(PRIVACY_KEY) if extra.get(PRIVACY_KEY) in ("unlisted", "private") else "unlisted"
+        return EarlyUpload(video_id=str(video_id), publish_at=None, mode=mode, privacy=privacy)
+    return EarlyUpload(video_id=str(video_id), publish_at=_parse(extra.get(UPLOADED_FOR_KEY)), mode=mode)
 
 
 def effective_scheduled_at(platform_post) -> datetime | None:
@@ -128,8 +168,12 @@ def pending_action(platform_post, now: datetime | None = None) -> str | None:
     """What :func:`sync_publish_at` would do for this row right now.
 
     ``"upload"``, ``"reschedule"`` (move YouTube's publish time),
-    ``"make_private"`` (cancelled: never go public), ``"restore"`` (DB only:
-    put the video id back after a re-schedule cleared it), or None.
+    ``"make_private"`` (cancelled: never go public), ``"make_unlisted"``
+    (an unlisted upload scheduled again after a cancel), ``"restore"`` (DB
+    only: put the video id back after a re-schedule cleared it), or None.
+
+    An unlisted upload is never made private while it is scheduled and never
+    given a ``publishAt``: its publish time lives in BrightBean only.
     """
     if not is_managed(platform_post):
         return None
@@ -145,6 +189,10 @@ def pending_action(platform_post, now: datetime | None = None) -> str | None:
             return None
         if state is None:
             return "upload" if wants_upload_now(platform_post) else None
+        if state.unlisted_mode:
+            if state.privacy == "private":
+                return "make_unlisted"
+            return "restore" if platform_post.platform_post_id != state.video_id else None
         if same_instant(state.publish_at, target):
             return "restore" if platform_post.platform_post_id != state.video_id else None
         if state.publish_at is not None and state.publish_at <= now:
@@ -158,6 +206,8 @@ def pending_action(platform_post, now: datetime | None = None) -> str | None:
 
     # Cancelled (draft) or otherwise off the schedule: stop YouTube publishing
     # it — but only while that is still in the future.
+    if state is not None and state.unlisted_mode:
+        return "make_private" if state.privacy == "unlisted" else None
     if state is not None and state.publish_at is not None and state.publish_at > now:
         return "make_private"
     return None
@@ -215,18 +265,35 @@ def _hold_off_sweep(platform_post, action: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def record_state(platform_post, *, video_id: str, publish_at: datetime | None, set_handle: bool) -> None:
+def record_state(
+    platform_post,
+    *,
+    video_id: str,
+    publish_at: datetime | None,
+    set_handle: bool,
+    mode: str = UPLOAD_NOW,
+    privacy: str = "",
+) -> None:
     """Write the YouTube state keys (and, with ``set_handle``, the video id/URL) onto the row.
 
     Re-reads the row under a lock and merges only our keys, so a composer save
-    that landed during a long upload keeps its own changes.
+    that landed during a long upload keeps its own changes. ``mode`` is the
+    mode the video was uploaded under; ``privacy`` (upload_unlisted only) is
+    what it is on YouTube now.
     """
     with transaction.atomic():
         row = PlatformPost.objects.select_for_update().get(pk=platform_post.pk)
         extra = dict(row.platform_extra or {})
         extra[VIDEO_ID_KEY] = video_id
         extra[OWNER_KEY] = str(row.id)
-        if publish_at is not None:
+        if mode == UPLOAD_UNLISTED:
+            extra[MODE_KEY] = UPLOAD_UNLISTED
+            extra[PRIVACY_KEY] = privacy or "unlisted"
+            extra.pop(UPLOADED_FOR_KEY, None)
+        else:
+            extra.pop(MODE_KEY, None)
+            extra.pop(PRIVACY_KEY, None)
+        if publish_at is not None and mode != UPLOAD_UNLISTED:
             extra[UPLOADED_FOR_KEY] = youtube_publish_at(publish_at)
         else:
             extra.pop(UPLOADED_FOR_KEY, None)
@@ -265,7 +332,14 @@ def sync_publish_at(platform_post_id) -> str:
     target = effective_scheduled_at(pp)
 
     if action == "restore":
-        record_state(pp, video_id=state.video_id, publish_at=state.publish_at, set_handle=True)
+        record_state(
+            pp,
+            video_id=state.video_id,
+            publish_at=state.publish_at,
+            set_handle=True,
+            mode=state.mode,
+            privacy=state.privacy,
+        )
         return "restored"
 
     if not _acquire(pp):
@@ -284,6 +358,8 @@ def sync_publish_at(platform_post_id) -> str:
 
             ok = PublishEngine().upload_for_publish_at(pp, target)
             return "uploaded" if ok else "upload_failed"
+        if state.unlisted_mode:
+            return _change_unlisted_privacy(pp, state, action)
         return _change_youtube_schedule(pp, state, target if action == "reschedule" else None, action)
     finally:
         _release(pp)
@@ -314,8 +390,54 @@ def _change_youtube_schedule(pp, state: EarlyUpload, publish_at: datetime | None
     # Only a scheduled row gets its handle back; a cancelled one keeps whatever
     # it has, and the video id survives in platform_extra for the next schedule.
     record_state(pp, video_id=state.video_id, publish_at=publish_at, set_handle=publish_at is not None)
+    from .youtube_readback import request_soon
+
+    request_soon(pp)
     logger.info("YouTube %s for PlatformPost %s (video %s, publishAt %s)", action, pp.id, state.video_id, publish_at)
     return "rescheduled" if publish_at is not None else "made_private"
+
+
+def _change_unlisted_privacy(pp, state: EarlyUpload, action: str) -> str:
+    """videos.update status for an unlisted upload: private on cancel, unlisted again on re-schedule.
+
+    ``update_video_status`` sends the current writable status fields back, so
+    the licence, embedding, made-for-kids and AI disclosure stay as they are.
+    Never a ``publishAt``.
+    """
+    from apps.publisher.engine import _provider_and_access_token
+    from apps.social_accounts.error_messages import friendly_publish_error
+
+    privacy = "private" if action == "make_private" else "unlisted"
+    try:
+        provider, access_token = _provider_and_access_token(pp.social_account)
+        provider.update_video_status(access_token, state.video_id, privacy_status=privacy, publish_at=None)
+    except Exception as exc:
+        logger.warning("YouTube %s failed for PlatformPost %s: %s", action, pp.id, exc)
+        if action == "make_private":
+            message = (
+                "Couldn't make the cancelled video private on YouTube; it will be retried. It is still unlisted: "
+                "anyone with the link can watch it. " + friendly_publish_error(exc)
+            )
+        else:
+            message = (
+                "Couldn't make the video unlisted on YouTube again; it will be retried. " + friendly_publish_error(exc)
+            )
+        _record_failure(pp, message)
+        return f"{action}_failed"
+
+    record_state(
+        pp,
+        video_id=state.video_id,
+        publish_at=None,
+        set_handle=privacy == "unlisted",
+        mode=UPLOAD_UNLISTED,
+        privacy=privacy,
+    )
+    from .youtube_readback import request_soon
+
+    request_soon(pp)
+    logger.info("YouTube %s for PlatformPost %s (video %s)", action, pp.id, state.video_id)
+    return "made_private" if privacy == "private" else "made_unlisted"
 
 
 def _record_failure(pp, message: str) -> None:
@@ -378,8 +500,12 @@ def enqueue_pending_syncs(now: datetime | None = None) -> int:
     now = now or timezone.now()
     rows = (
         PlatformPost.objects.filter(social_account__platform="youtube")
-        .filter(Q(platform_extra__schedule_mode=UPLOAD_NOW) | Q(platform_extra__has_key=VIDEO_ID_KEY))
-        .filter(Q(status=PlatformPost.Status.SCHEDULED) | Q(platform_extra__has_key=UPLOADED_FOR_KEY))
+        .filter(Q(platform_extra__schedule_mode__in=EARLY_MODES) | Q(platform_extra__has_key=VIDEO_ID_KEY))
+        .filter(
+            Q(status=PlatformPost.Status.SCHEDULED)
+            | Q(platform_extra__has_key=UPLOADED_FOR_KEY)
+            | Q(**{f"platform_extra__{PRIVACY_KEY}": "unlisted"})
+        )
         .exclude(status__in=[PlatformPost.Status.PUBLISHING, PlatformPost.Status.PUBLISHED])
         .select_related("social_account", "post")
     )

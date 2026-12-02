@@ -1,0 +1,16 @@
+{% load youtube_video_tags %}
+{# One breakdown of a YouTube video's views: ``title``, ``rows`` = [{label, views, share}] (DROIX). #}
+<div>
+    <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px;">{{ title }}</div>
+    <ul class="space-y-1">
+        {% for row in rows %}
+        <li style="font-size: 0.75rem;">
+            <div style="display: flex; justify-content: space-between; gap: 8px;">
+                <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary);">{{ row.label }}</span>
+                <span class="tabular-nums" style="color: var(--text-tertiary); white-space: nowrap;">{{ row.views|yt_number }} · {{ row.share|yt_percent }}</span>
+            </div>
+            <div style="height: 4px; border-radius: 9999px; background: var(--neutral-100, #F5F5F4); overflow: hidden;"><div style="height: 100%; width: {{ row.share|floatformat:0 }}%; background: var(--primary);"></div></div>
+        </li>
+        {% endfor %}
+    </ul>
+</div>

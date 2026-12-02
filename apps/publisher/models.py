@@ -206,3 +206,48 @@ class YouTubePlaylistItem(models.Model):
 
     def __str__(self):
         return f"YouTubePlaylistItem({self.playlist_id}): {self.status}"
+
+
+class YouTubeVideoSnapshot(models.Model):
+    """The latest read-back of a YouTube post's video from ``videos.list`` (DROIX).
+
+    One row per ``PlatformPost`` whose video is on YouTube (published, or
+    uploaded early with "upload now"). ``data`` is the normalized item
+    (``providers.youtube.youtube_video_readback``: status, processing progress,
+    file details, suggestions, statistics, content rating, localizations, …);
+    ``captions`` is ``captions.list`` (ASR tracks included). Written by
+    ``apps.publisher.youtube_readback`` on a quota-aware cadence and on demand.
+
+    A copy of YouTube API data, so it follows the same retention as every other
+    copy (``apps.social_accounts.youtube_compliance``): ``fetched_at`` is the
+    last *successful* retrieval, a row not refreshed for ``DELETE_DAYS`` is
+    deleted, a video YouTube no longer returns has its copy dropped, and the
+    row goes with the post (FK cascade) when the connection is purged.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    platform_post = models.OneToOneField(
+        "composer.PlatformPost",
+        on_delete=models.CASCADE,
+        related_name="youtube_snapshot",
+    )
+    video_id = models.CharField(max_length=64)
+    data = models.JSONField(default=dict, blank=True)
+    captions = models.JSONField(default=list, blank=True)
+    fetched_at = models.DateTimeField(null=True, blank=True)
+    captions_fetched_at = models.DateTimeField(null=True, blank=True)
+    # YouTube stopped returning the video (deleted there, or no longer this channel's).
+    missing_since = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True, default="")
+    captions_error = models.TextField(blank=True, default="")
+    failure_count = models.PositiveSmallIntegerField(default=0)
+    # When the background sweep reads the video again; null = not automatically.
+    next_sync_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "publisher_youtube_video_snapshot"
+
+    def __str__(self):
+        return f"YouTubeVideoSnapshot({self.video_id})"

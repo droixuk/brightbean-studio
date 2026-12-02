@@ -19,7 +19,9 @@ class PublisherConfig(AppConfig):
             PUBLISH_CYCLE_INTERVAL_SECONDS,
             confirm_pending_publishes,
             run_publish_cycle,
+            sync_youtube_readback,
         )
+        from apps.publisher.youtube_readback import SWEEP_INTERVAL_SECONDS
 
         # Publish what's due (every 15s), then settle what's in flight (every
         # 60s) — confirming asynchronous publishes and failing rows whose worker
@@ -33,4 +35,11 @@ class PublisherConfig(AppConfig):
             confirm_pending_publishes,
             repeat=PUBLISH_CONFIRM_INTERVAL_SECONDS,
             verbose_name="confirm_pending_publishes",
+        )
+        # YouTube videos read back from YouTube (state, processing, snapshot) on
+        # their own cadence; the task decides what is due (DROIX).
+        register_recurring_task(
+            sync_youtube_readback,
+            repeat=SWEEP_INTERVAL_SECONDS,
+            verbose_name="sync_youtube_readback",
         )

@@ -6,6 +6,9 @@
 * ``GET    /posts/{post_id}/youtube/playlists``              — the playlists the video goes into, with status
 * ``PUT    /posts/{post_id}/youtube/playlists``              — set them
 * ``GET    /accounts/{account_id}/youtube/playlists``        — the channel's playlists (cached 1 h; ``?refresh=true``)
+* ``GET    /posts/{post_id}/youtube/video``                  — the video as last read back from YouTube
+* ``POST   /posts/{post_id}/youtube/refresh``                — read it back now (and its Analytics, on request)
+* ``GET    /posts/{post_id}/youtube/analytics``              — per-video YouTube Analytics (``?refresh=true``)
 
 Tracks and playlists are sent to YouTube by a background task once the video
 exists (a normal publish, or an "upload now" early upload), and straight away
@@ -21,7 +24,7 @@ import uuid
 
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
-from ninja import File, Form, Router, Schema, Status
+from ninja import Field, File, Form, Router, Schema, Status
 from ninja.errors import HttpError
 from ninja.files import UploadedFile
 
@@ -281,3 +284,181 @@ def list_channel_playlists(request, account_id: uuid.UUID, refresh: bool = False
         raise HttpError(503, str(exc)) from exc
     log_audit_entry(request, action="youtube.channel_playlists.list", target_id=account_id, status_code=200)
     return {"account_id": str(account.id), **result}
+
+
+# ---------------------------------------------------------------------------
+# Read-back: the video as YouTube reports it (DROIX)
+# ---------------------------------------------------------------------------
+
+
+class YouTubeVideoOut(Schema):
+    post_id: str
+    platform_post_id: str
+    social_account_id: str
+    video_id: str = ""
+    video_url: str = ""
+    short_url: str = ""
+    studio_url: str = ""
+    embed_html: str = ""
+    status: dict | None = Field(None, description="The live state (same as the post's youtube.status).")
+    fetched_at: str | None = Field(None, description="Last successful videos.list.")
+    next_sync_at: str | None = Field(None, description="When BrightBean reads it again by itself.")
+    error: str = ""
+    missing: bool = Field(False, description="YouTube no longer returns the video.")
+    data: dict = Field(
+        default_factory=dict,
+        description=(
+            "videos.list with snippet, status, contentDetails, statistics, processingDetails, fileDetails, "
+            "suggestions, localizations, topicDetails, recordingDetails, player and paidProductPlacementDetails, "
+            "normalized (snake_case; a part YouTube left out has no key)."
+        ),
+    )
+    captions: list[dict] = Field(default_factory=list, description="captions.list, automatic (ASR) tracks included.")
+    captions_fetched_at: str | None = None
+    captions_error: str = ""
+    quota_units_spent: int = Field(0, description="Data API units this request spent (refresh only).")
+
+
+class RefreshVideoIn(Schema):
+    social_account_id: uuid.UUID | None = None
+    captions: bool = Field(True, description="Also captions.list (50 units; skipped if read in the last 2 minutes).")
+    analytics: bool = Field(False, description="Also the per-video Analytics reports (needs view_analytics).")
+
+
+class YouTubeAnalyticsOut(Schema):
+    post_id: str
+    platform_post_id: str
+    video_id: str = ""
+    captured_at: str | None = None
+    start_date: str | None = None
+    end_date: str | None = None
+    next_sync_at: str | None = None
+    error: str = ""
+    data: dict = Field(
+        default_factory=dict,
+        description=(
+            "totals, engagement (cards), daily, retention (elapsedVideoTimeRatio → audienceWatchRatio, "
+            "relativeRetentionPerformance, startedWatching, stoppedWatching), traffic_sources, traffic_details, "
+            "playback_locations, devices, operating_systems, countries, demographics; errors per refused kind."
+        ),
+    )
+
+
+def _iso(value) -> str | None:
+    return value.isoformat().replace("+00:00", "Z") if value else None
+
+
+def _video_body(pp, *, units: int = 0) -> dict:
+    from apps.api.schemas import YouTubeVideoInfo
+    from apps.publisher.youtube_readback import snapshot_of
+
+    info = YouTubeVideoInfo.from_platform_post(pp)
+    snap = snapshot_of(pp)
+    return {
+        "post_id": str(pp.post_id),
+        "platform_post_id": str(pp.id),
+        "social_account_id": str(pp.social_account_id),
+        "video_id": info.video_id,
+        "video_url": info.video_url,
+        "short_url": info.short_url,
+        "studio_url": info.studio_url,
+        "embed_html": info.embed_html,
+        "status": info.status.model_dump() if info.status else None,
+        "fetched_at": _iso(snap.fetched_at) if snap else None,
+        "next_sync_at": _iso(snap.next_sync_at) if snap else None,
+        "error": snap.error if snap else "",
+        "missing": bool(snap and snap.missing_since),
+        "data": (snap.data or {}) if snap else {},
+        "captions": (snap.captions or []) if snap else [],
+        "captions_fetched_at": _iso(snap.captions_fetched_at) if snap else None,
+        "captions_error": snap.captions_error if snap else "",
+        "quota_units_spent": units,
+    }
+
+
+def _analytics_body(pp) -> dict:
+    from apps.analytics.youtube_video_reports import report_of
+
+    report = report_of(pp)
+    return {
+        "post_id": str(pp.post_id),
+        "platform_post_id": str(pp.id),
+        "video_id": (report.video_id if report else pp.platform_post_id) or "",
+        "captured_at": _iso(report.captured_at) if report else None,
+        "start_date": report.start_date.isoformat() if report and report.start_date else None,
+        "end_date": report.end_date.isoformat() if report and report.end_date else None,
+        "next_sync_at": _iso(report.next_sync_at) if report else None,
+        "error": report.error if report else "",
+        "data": (report.data or {}) if report else {},
+    }
+
+
+@router.get(
+    "/posts/{post_id}/youtube/video",
+    response=YouTubeVideoOut,
+    summary="The post's YouTube video as last read back from YouTube",
+)
+def get_video(request, post_id: uuid.UUID, social_account_id: uuid.UUID | None = None):
+    """No YouTube call: what the last read-back stored (BrightBean re-reads on its own cadence)."""
+    enforce_http_rate_limits(request, is_write=False)
+    pp = _youtube_row(request, post_id, social_account_id)
+    log_audit_entry(request, action="youtube.video.read", target_id=post_id, status_code=200)
+    return _video_body(pp)
+
+
+@router.post(
+    "/posts/{post_id}/youtube/refresh",
+    response=YouTubeVideoOut,
+    summary="Read the post's YouTube video back from YouTube now",
+)
+def refresh_video(request, post_id: uuid.UUID, payload: RefreshVideoIn):
+    """``videos.list`` with every part (1 unit) and ``captions.list`` (50 units, unless
+    ``captions`` is false or it was read in the last 2 minutes). ``analytics`` also
+    fetches the per-video Analytics reports (Analytics quota). 409 when there is no
+    video yet, 502 when YouTube refuses."""
+    from apps.analytics import youtube_video_reports
+    from apps.publisher import youtube_readback
+
+    enforce_http_rate_limits(request, is_write=True)
+    _require_perm(request, "create_posts")
+    if payload.analytics:
+        _require_perm(request, "view_analytics")
+    pp = _youtube_row(request, post_id, payload.social_account_id)
+    before = youtube_readback.snapshot_of(pp)
+    captions_before = before.captions_fetched_at if before else None
+    try:
+        snap = youtube_readback.refresh(pp, captions=payload.captions)
+    except youtube_readback.ReadbackError as exc:
+        raise HttpError(409 if exc.precondition else 502, str(exc)) from exc
+    units = youtube_readback.VIDEOS_LIST_UNITS
+    if snap.captions_fetched_at and snap.captions_fetched_at != captions_before:
+        units += youtube_readback.CAPTIONS_LIST_UNITS
+    if payload.analytics:
+        try:
+            youtube_video_reports.refresh_report(pp)
+        except youtube_video_reports.ReportUnavailableError as exc:
+            raise HttpError(502, str(exc)) from exc
+    log_audit_entry(request, action="youtube.video.refresh", target_id=post_id, status_code=200)
+    return _video_body(pp, units=units)
+
+
+@router.get(
+    "/posts/{post_id}/youtube/analytics",
+    response=YouTubeAnalyticsOut,
+    summary="Per-video YouTube Analytics: retention, traffic sources, devices, countries, demographics",
+)
+def get_video_analytics(request, post_id: uuid.UUID, social_account_id: uuid.UUID | None = None, refresh: bool = False):
+    """What the last fetch stored; ``refresh=true`` fetches it now (about a dozen
+    Analytics API queries). YouTube Analytics runs a day or two behind."""
+    from apps.analytics import youtube_video_reports
+
+    enforce_http_rate_limits(request, is_write=refresh)
+    _require_perm(request, "view_analytics")
+    pp = _youtube_row(request, post_id, social_account_id)
+    if refresh:
+        try:
+            youtube_video_reports.refresh_report(pp)
+        except youtube_video_reports.ReportUnavailableError as exc:
+            raise HttpError(409, str(exc)) from exc
+    log_audit_entry(request, action="youtube.analytics.read", target_id=post_id, status_code=200)
+    return _analytics_body(pp)

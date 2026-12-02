@@ -64,6 +64,8 @@
             <div class="flex items-center gap-3 mt-1.5">
                 <span class="text-[11px] text-stone-400 font-medium tabular-nums">{{ n.created_at|timesince }} ago</span>
                 <span class="text-[10px] font-semibold uppercase tracking-wider text-stone-400">{{ n.get_event_type_display }}</span>
+                {% if n.data.video_url %}<a href="{{ n.data.video_url }}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-stone-500 hover:text-orange-600">Watch on YouTube ↗</a>{% endif %}
+                {% if n.data.studio_url %}<a href="{{ n.data.studio_url }}" target="_blank" rel="noopener noreferrer" class="text-[11px] font-semibold text-stone-500 hover:text-orange-600">Studio ↗</a>{% endif %}
                 {% if not n.is_read %}
                 <button
                     hx-post="{% url 'notifications:mark_as_read' n.id %}"

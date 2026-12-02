@@ -15,7 +15,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
-from django.views.decorators.http import require_GET
+from django.views.decorators.http import require_GET, require_POST
 
 from apps.composer.models import PlatformPost
 from apps.members.decorators import require_permission
@@ -284,6 +284,54 @@ def post_detail(request: HttpRequest, workspace_id, post_id) -> HttpResponse:
         id=post_id,
         social_account__workspace=workspace,
     )
+    return _render_post_detail(request, workspace, post)
+
+
+def _render_post_detail(request, workspace, post, *, message: str = "", error: str = "") -> HttpResponse:
     context = services.post_detail(post)
-    context.update({"workspace": workspace})
+    context.update({"workspace": workspace, "youtube_message": message, "youtube_error": error})
+    if post.social_account.platform == "youtube":
+        # DROIX: the video's live state, URL and embed, and its per-video
+        # YouTube Analytics (retention, traffic sources, devices, …).
+        from apps.publisher.youtube_readback import video_state
+
+        from .youtube_video_reports import drawer_context
+
+        context["youtube"] = video_state(post, tz=workspace.effective_timezone)
+        context["youtube_report"] = drawer_context(post)
     return render(request, "analytics/_post_detail.html", context)
+
+
+@login_required
+@require_permission("view_analytics")
+@require_POST
+def post_youtube_refresh(request: HttpRequest, workspace_id, post_id) -> HttpResponse:
+    """The drawer's "Refresh from YouTube": the video's state (1 unit) and its Analytics reports.
+
+    Returns the re-rendered drawer. Caption tracks are left to the composer's
+    refresh (they cost 50 units).
+    """
+    from apps.publisher import youtube_readback
+
+    from . import youtube_video_reports
+
+    workspace = _get_workspace(request, workspace_id)
+    post = get_object_or_404(
+        PlatformPost.objects.select_related("social_account", "post").prefetch_related(
+            "post__media_attachments__media_asset"
+        ),
+        id=post_id,
+        social_account__workspace=workspace,
+        social_account__platform="youtube",
+    )
+    errors = []
+    try:
+        youtube_readback.refresh(post, captions=False)
+    except youtube_readback.ReadbackError as exc:
+        errors.append(str(exc))
+    try:
+        youtube_video_reports.refresh_report(post)
+    except youtube_video_reports.ReportUnavailableError as exc:
+        errors.append(str(exc))
+    message = "" if errors else "Read from YouTube just now."
+    return _render_post_detail(request, workspace, post, message=message, error=" ".join(errors))

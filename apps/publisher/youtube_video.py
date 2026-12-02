@@ -136,12 +136,29 @@ def studio_url(vid: str) -> str:
     return STUDIO_BASE.format(video_id=vid) if vid else ""
 
 
+def notification_links(pp) -> dict:
+    """``video_url`` / ``studio_url`` for a notification about this row, when its video exists."""
+    try:
+        vid = "" if is_deleted(pp) else video_id(pp)
+    except Exception:
+        return {}
+    return {"video_url": watch_url(vid), "studio_url": studio_url(vid)} if vid else {}
+
+
 def waiting_for_publish_at(pp) -> bool:
     """An "upload now" video YouTube has yet to make public at its publish time."""
     if pp.status == PlatformPost.Status.PUBLISHED:
         return False
     state = youtube_publish_at.early_upload(pp)
     return bool(state and state.publish_at and state.publish_at > timezone.now())
+
+
+def waiting_for_launch_unlisted(pp) -> bool:
+    """An "unlisted until launch" video BrightBean has yet to make public."""
+    if pp.status in (PlatformPost.Status.PUBLISHED, PlatformPost.Status.DRAFT):
+        return False
+    state = youtube_publish_at.early_upload(pp)
+    return bool(state and state.unlisted_mode and state.privacy == "unlisted")
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +227,7 @@ def _notify(pp, title: str, body: str) -> None:
                     "post_id": str(pp.post_id),
                     "platform_post_id": str(pp.id),
                     "platform": "youtube",
+                    **notification_links(pp),
                 },
             )
     except Exception:
@@ -575,7 +593,14 @@ def push_changes(pp, *, user=None, dry_run: bool = False) -> PushResult:
             },
         )
         _log(pp, "push", ok=True, detail="changed " + (", ".join(result.changed) or "nothing"), started=started)
+        _read_back_soon(pp)
     return result
+
+
+def _read_back_soon(pp) -> None:
+    from .youtube_readback import request_soon
+
+    request_soon(pp)
 
 
 def unlist_video(pp, *, user=None) -> list[str]:
@@ -640,6 +665,7 @@ def unlist_video(pp, *, user=None) -> list[str]:
         },
     )
     _log(pp, "unlist", ok=True, detail="privacy is now unlisted", started=started)
+    _read_back_soon(pp)
     return changed
 
 
@@ -830,8 +856,11 @@ def studio_checklist(pp) -> list[dict]:
 
 def panel_context(pp) -> dict:
     """What the composer's "YouTube video" panel shows for one row."""
+    from .youtube_readback import panel_details, snapshot_of, video_state
+
     vid = video_id(pp)
     state = remote_state(pp)
+    snapshot = snapshot_of(pp) if vid and not is_deleted(pp) else None
     last_action = state.get("last_action") or {}
     last_action_at = None
     if last_action.get("at"):
@@ -845,6 +874,7 @@ def panel_context(pp) -> dict:
         "deleted": is_deleted(pp),
         "published": pp.status == PlatformPost.Status.PUBLISHED,
         "waiting_for_publish_at": waiting_for_publish_at(pp),
+        "waiting_for_launch_unlisted": waiting_for_launch_unlisted(pp),
         "thumbnail": state.get("thumbnail") or {},
         "last_action": last_action,
         "last_action_at": last_action_at,
@@ -852,4 +882,21 @@ def panel_context(pp) -> dict:
         and not is_deleted(pp)
         and pp.status not in (PlatformPost.Status.SCHEDULED, PlatformPost.Status.PUBLISHING),
         "checklist": studio_checklist(pp),
+        # Read back from YouTube (DROIX): the state badge, URL and embed, and
+        # the latest videos.list / captions.list snapshot.
+        "yt": video_state(pp, snapshot=snapshot, use_snapshot=False),
+        "snapshot": snapshot,
+        "live": panel_details(snapshot),
+        "next_sync_in": _next_sync_in(snapshot),
     }
+
+
+def _next_sync_in(snapshot) -> str:
+    """When the background read comes round again, as text for the panel."""
+    from django.utils.timesince import timeuntil
+
+    if snapshot is None or snapshot.next_sync_at is None:
+        return ""
+    if snapshot.next_sync_at <= timezone.now() + dt.timedelta(minutes=1):
+        return "within a minute"
+    return f"in {timeuntil(snapshot.next_sync_at)}"

@@ -233,19 +233,28 @@ class YouTubePlatformTagsTests(TestCase):
         self.client.post(self.save_url, data=payload)
         post = Post.objects.filter(workspace=self.workspace).order_by("-created_at").first()
         platform_post = PlatformPost.objects.get(post=post, social_account=self.youtube_account)
+        # The checkbox alone means "unlisted until launch", the default (DROIX).
+        self.assertEqual(platform_post.platform_extra.get("schedule_mode"), "upload_unlisted")
+
+        edit_url = reverse("composer:save_post_edit", kwargs={"workspace_id": self.workspace.id, "post_id": post.id})
+        # The other option: private, YouTube publishes at the time.
+        payload[f"yt_upload_mode_{acc}"] = "upload_now"
+        self.client.post(edit_url, data=payload)
+        platform_post.refresh_from_db()
         self.assertEqual(platform_post.platform_extra.get("schedule_mode"), "upload_now")
 
         state = {
             "uploaded_for_publish_at": "2026-12-03T17:00:00Z",
             "publish_at_video_id": "vid123",
             "publish_at_platform_post": str(platform_post.id),
+            "publish_at_mode": "upload_unlisted",
+            "early_privacy": "unlisted",
         }
         platform_post.platform_extra = {**platform_post.platform_extra, **state}
         platform_post.save(update_fields=["platform_extra"])
 
-        edit_url = reverse("composer:save_post_edit", kwargs={"workspace_id": self.workspace.id, "post_id": post.id})
         # A save without the panel's marker keeps the opt-in as it is...
-        no_marker = {k: v for k, v in payload.items() if not k.startswith("yt_upload_now")}
+        no_marker = {k: v for k, v in payload.items() if not k.startswith(("yt_upload_now", "yt_upload_mode"))}
         self.client.post(edit_url, data=no_marker)
         platform_post.refresh_from_db()
         self.assertEqual(platform_post.platform_extra.get("schedule_mode"), "upload_now")
