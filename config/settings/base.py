@@ -458,7 +458,10 @@ MEDIA_LIBRARY_MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20MB
 # is the formats that have no draft support (PNG, WebP, GIF) and the edit path,
 # which needs full resolution by definition.
 MEDIA_LIBRARY_MAX_IMAGE_PIXELS = 30_000_000
-MEDIA_LIBRARY_MAX_VIDEO_SIZE = 1024 * 1024 * 1024  # 1GB
+# Largest video the media library accepts, in bytes (default 1 GB). Raise it for
+# long 4K uploads (e.g. YouTube masters); the web upload path also has to get the
+# body past any proxy/CDN in front of the app, whose own body limit still applies.
+MEDIA_LIBRARY_MAX_VIDEO_SIZE = env.int("MEDIA_LIBRARY_MAX_VIDEO_SIZE", default=1024 * 1024 * 1024)
 MEDIA_LIBRARY_MAX_BULK_UPLOAD = 50
 MEDIA_LIBRARY_THUMBNAIL_SIZE = (400, 400)
 MEDIA_LIBRARY_FFMPEG_TIMEOUT = 300  # 5 minutes
