@@ -217,3 +217,41 @@ class YouTubePlatformTagsTests(TestCase):
             self.assertEqual(platform_post.platform_extra.get(key), value)
         self.assertEqual(platform_post.platform_extra.get("tags"), ["three"])
         self.assertNotIn("stale", platform_post.platform_extra)
+
+    def test_upload_now_checkbox_and_publish_at_state_survive_saves(self):
+        """schedule_mode follows the checkbox; the publisher's upload state is never dropped."""
+        acc = self.youtube_account.id
+        payload = {
+            "action": "save_draft",
+            "title": "YT post",
+            "caption": "body",
+            "tags": "",
+            "selected_accounts": str(acc),
+            f"yt_upload_now_present_{acc}": "1",
+            f"yt_upload_now_{acc}": "true",
+        }
+        self.client.post(self.save_url, data=payload)
+        post = Post.objects.filter(workspace=self.workspace).order_by("-created_at").first()
+        platform_post = PlatformPost.objects.get(post=post, social_account=self.youtube_account)
+        self.assertEqual(platform_post.platform_extra.get("schedule_mode"), "upload_now")
+
+        state = {
+            "uploaded_for_publish_at": "2026-12-03T17:00:00Z",
+            "publish_at_video_id": "vid123",
+            "publish_at_platform_post": str(platform_post.id),
+        }
+        platform_post.platform_extra = {**platform_post.platform_extra, **state}
+        platform_post.save(update_fields=["platform_extra"])
+
+        edit_url = reverse("composer:save_post_edit", kwargs={"workspace_id": self.workspace.id, "post_id": post.id})
+        # A save without the panel's marker keeps the opt-in as it is...
+        no_marker = {k: v for k, v in payload.items() if not k.startswith("yt_upload_now")}
+        self.client.post(edit_url, data=no_marker)
+        platform_post.refresh_from_db()
+        self.assertEqual(platform_post.platform_extra.get("schedule_mode"), "upload_now")
+        # ...and unticking the box clears it, but never the upload state.
+        self.client.post(edit_url, data={k: v for k, v in payload.items() if k != f"yt_upload_now_{acc}"})
+        platform_post.refresh_from_db()
+        self.assertNotIn("schedule_mode", platform_post.platform_extra)
+        for key, value in state.items():
+            self.assertEqual(platform_post.platform_extra.get(key), value)

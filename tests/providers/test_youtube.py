@@ -907,3 +907,102 @@ class TestPublishPostOptionalMetadata:
         metadata, part = self._publish(tmp_path, {"localizations": {"de": {"title": "Titel", "description": "B"}}})
         assert part == "snippet,status"
         assert "localizations" not in metadata
+
+
+class TestPublishAt:
+    """Upload now, YouTube publishes at the scheduled time (status.publishAt)."""
+
+    def _publish(self, tmp_path, extra):
+        from providers.types import PostType, PublishContent
+
+        video = tmp_path / "v.mp4"
+        video.write_bytes(b"\x00" * 16)
+        init = MagicMock()
+        init.headers = {"Location": "https://upload.example/session"}
+        with patch.object(YouTubeProvider, "_request", side_effect=[init, _make_response({"id": "vid123"})]) as req:
+            YouTubeProvider().publish_post(
+                "token",
+                PublishContent(title="T", post_type=PostType.VIDEO, media_files=[str(video)], extra=extra),
+            )
+        return req.call_args_list[0].kwargs["json"]
+
+    def test_publish_at_uploads_private_with_publish_at(self):
+        when = datetime(2026, 12, 3, 17, 0, 0, 123456, tzinfo=UTC)
+        metadata = self._publish(tmp_path=self._tmp, extra={"privacy_status": "public", "publish_at": when})
+        assert metadata["status"]["privacyStatus"] == "private"
+        assert metadata["status"]["publishAt"] == "2026-12-03T17:00:00Z"
+
+    def test_no_publish_at_is_unchanged(self):
+        metadata = self._publish(tmp_path=self._tmp, extra={"privacy_status": "unlisted"})
+        assert metadata["status"]["privacyStatus"] == "unlisted"
+        assert "publishAt" not in metadata["status"]
+
+    @pytest.fixture(autouse=True)
+    def _tmpdir(self, tmp_path):
+        self._tmp = tmp_path
+
+    def test_rfc3339_conversion(self):
+        from datetime import timezone as tz
+
+        from providers.youtube import youtube_publish_at
+
+        plus_one = datetime(2026, 12, 3, 18, 0, tzinfo=tz(timedelta(hours=1)))
+        assert youtube_publish_at(plus_one) == "2026-12-03T17:00:00Z"
+        assert youtube_publish_at("2026-12-03T17:00:00+00:00") == "2026-12-03T17:00:00Z"
+        assert youtube_publish_at(None) == ""
+        assert youtube_publish_at("not a date") == ""
+
+    @patch.object(YouTubeProvider, "_request")
+    def test_update_video_status_keeps_the_other_status_fields(self, mock_request):
+        current = {
+            "uploadStatus": "processed",
+            "privacyStatus": "private",
+            "publishAt": "2026-12-03T17:00:00Z",
+            "license": "youtube",
+            "embeddable": True,
+            "publicStatsViewable": True,
+            "madeForKids": False,
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True,
+        }
+        mock_request.side_effect = [_make_response({"items": [{"status": current}]}), _make_response({})]
+
+        YouTubeProvider().update_video_status(
+            "token", "vid123", privacy_status="private", publish_at=datetime(2026, 12, 4, 9, 30, tzinfo=UTC)
+        )
+
+        get_call, put_call = mock_request.call_args_list
+        assert get_call.args == ("GET", f"{API_BASE}/videos")
+        assert get_call.kwargs["params"] == {"part": "status", "id": "vid123"}
+        assert put_call.args == ("PUT", f"{API_BASE}/videos")
+        assert put_call.kwargs["params"] == {"part": "status"}
+        assert put_call.kwargs["json"] == {
+            "id": "vid123",
+            "status": {
+                "privacyStatus": "private",
+                "publishAt": "2026-12-04T09:30:00Z",
+                "license": "youtube",
+                "embeddable": True,
+                "publicStatsViewable": True,
+                "selfDeclaredMadeForKids": False,
+                "containsSyntheticMedia": True,
+            },
+        }
+
+    @patch.object(YouTubeProvider, "_request")
+    def test_update_video_status_without_publish_at_clears_it(self, mock_request):
+        current = {"privacyStatus": "private", "publishAt": "2026-12-03T17:00:00Z", "license": "youtube"}
+        mock_request.side_effect = [_make_response({"items": [{"status": current}]}), _make_response({})]
+
+        YouTubeProvider().update_video_status("token", "vid123", privacy_status="private", publish_at=None)
+
+        sent = mock_request.call_args_list[1].kwargs["json"]["status"]
+        assert sent == {"privacyStatus": "private", "license": "youtube"}
+
+    @patch.object(YouTubeProvider, "_request")
+    def test_update_video_status_of_a_missing_video_raises(self, mock_request):
+        from providers.exceptions import PublishError
+
+        mock_request.return_value = _make_response({"items": []})
+        with pytest.raises(PublishError):
+            YouTubeProvider().update_video_status("token", "gone", privacy_status="private")

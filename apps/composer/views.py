@@ -82,13 +82,27 @@ _QUEUE_FULL_MSG = "No open posting slot within the scheduling horizon — add po
 
 
 # YouTube platform_extra keys the composer form does not edit; kept on save.
+# The last four are the "upload now, YouTube publishes at the scheduled time"
+# opt-in and the state the publisher records for it (see
+# apps.publisher.youtube_publish_at) — dropping that state on a save would make
+# the publisher upload the video a second time.
 YOUTUBE_EXTRA_KEPT_ON_SAVE = (
     "category_id",
     "contains_synthetic_media",
     "default_language",
     "default_audio_language",
     "localizations",
+    "schedule_mode",
+    "uploaded_for_publish_at",
+    "publish_at_video_id",
+    "publish_at_platform_post",
 )
+
+
+def _request_youtube_publish_at_sync(platform_posts):
+    from apps.publisher.youtube_publish_at import request_sync
+
+    return request_sync(platform_posts)
 
 
 def _get_workspace(request, workspace_id):
@@ -378,6 +392,14 @@ def _sync_platform_posts(request, post, workspace, initial_status=None):
                 "tags": tags_list,
                 "thumbnail_asset_id": thumb_id,
             }
+            # "Upload now — YouTube publishes it at the scheduled time". Only a
+            # form that rendered the checkbox (it sends the marker) decides; any
+            # other save keeps the value set through the API or an admin.
+            if f"yt_upload_now_present_{acc_id}" in request.POST:
+                if request.POST.get(f"yt_upload_now_{acc_id}") == "true":
+                    pp.platform_extra["schedule_mode"] = "upload_now"
+                else:
+                    pp.platform_extra.pop("schedule_mode", None)
 
         elif account.platform == "pinterest":
             board_id = request.POST.get(f"pin_board_id_{acc_id}", "").strip()
@@ -1445,6 +1467,10 @@ def save_post(request, workspace_id, post_id=None):
             target_only = scoped_ids
         _transition_post_children(post, pending_target, only=target_only)
 
+    # YouTube "upload now" posts: start the upload (or move/cancel YouTube's
+    # publish time) now rather than on the publish cycle's next sweep.
+    _request_youtube_publish_at_sync(post.platform_posts.select_related("social_account"))
+
     # Save version
     _save_version(post, request.user)
 
@@ -1577,6 +1603,7 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
         except ValueError as exc:
             return JsonResponse({"error": str(exc)}, status=400)
         _unschedule_drafted_child(pp)
+        _request_youtube_publish_at_sync([pp])
         return JsonResponse({"ok": True, "status": pp.status, "platform_post_id": str(pp.id)})
 
     publish_at = None
@@ -1612,6 +1639,7 @@ def transition_platform_post(request, workspace_id, post_id, platform_post_id):
         if pp.post.proposed_publish_at is not None:
             pp.post.proposed_publish_at = None
             pp.post.save(update_fields=["proposed_publish_at", "updated_at"])
+    _request_youtube_publish_at_sync([pp])
     return JsonResponse({"ok": True, "status": pp.status, "platform_post_id": str(pp.id)})
 
 

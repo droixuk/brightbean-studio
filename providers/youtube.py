@@ -96,6 +96,38 @@ _MAX_COMMENT_PAGES = 5
 _MAX_DEEP_COMMENT_PAGES = 50
 
 
+# The writable fields of a video's ``status`` part. ``videos.update`` resets any
+# of these left out of the request, so a status change sends them all back.
+_WRITABLE_VIDEO_STATUS_KEYS = (
+    "privacyStatus",
+    "publishAt",
+    "embeddable",
+    "license",
+    "publicStatsViewable",
+    "selfDeclaredMadeForKids",
+    "containsSyntheticMedia",
+)
+
+
+def youtube_publish_at(value) -> str:
+    """``value`` as the RFC 3339 UTC timestamp YouTube's ``publishAt`` takes, or "".
+
+    Accepts an aware datetime or an ISO-8601 string; a naive value is read as UTC.
+    """
+    if not value:
+        return ""
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return ""
+    if not isinstance(value, datetime):
+        return ""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _quota_scope_for(url: str) -> str:
     """Which of YouTube's separately metered budgets a request to ``url`` spends.
 
@@ -335,6 +367,13 @@ class YouTubeProvider(SocialProvider):
             title = f"{title} #Shorts".strip()
 
         privacy_status = content.extra.get("privacy_status", "public")
+        # "Upload now, go public later": YouTube's own scheduling. The video is
+        # uploaded private and YouTube itself makes it public at ``publishAt``,
+        # which it only accepts on a private video — so it overrides whatever
+        # privacy the post asked for. Set by the engine, never by the composer.
+        publish_at = youtube_publish_at(content.extra.get("publish_at"))
+        if publish_at:
+            privacy_status = "private"
         made_for_kids = content.extra.get("self_declared_made_for_kids", False)
         category_id = content.extra.get("category_id", "22")  # 22 = People & Blogs
         tags = content.extra.get("tags", [])
@@ -361,6 +400,8 @@ class YouTubeProvider(SocialProvider):
         #   language before extra audio tracks can be added).
         # - localizations: {lang: {"title", "description"}} translated
         #   metadata; YouTube only accepts it alongside defaultLanguage.
+        if publish_at:
+            metadata["status"]["publishAt"] = publish_at
         synthetic = content.extra.get("contains_synthetic_media")
         if synthetic is not None:
             metadata["status"]["containsSyntheticMedia"] = bool(synthetic)
@@ -456,6 +497,59 @@ class YouTubeProvider(SocialProvider):
             platform=self.platform_name,
             retryable=False,
         )
+
+    def get_video_status(self, access_token: str, video_id: str) -> dict:
+        """The ``status`` part of one of the channel's videos (``videos.list``, 1 unit).
+
+        Raises :class:`PublishError` when YouTube no longer has the video.
+        """
+        resp = self._request(
+            "GET",
+            f"{API_BASE}/videos",
+            access_token=access_token,
+            params={"part": "status", "id": video_id},
+        )
+        items = (self._safe_json(resp) or {}).get("items") or []
+        if not items:
+            raise PublishError(
+                f"YouTube video {video_id} was not found",
+                platform=self.platform_name,
+                retryable=False,
+            )
+        return items[0].get("status") or {}
+
+    def update_video_status(
+        self,
+        access_token: str,
+        video_id: str,
+        *,
+        privacy_status: str,
+        publish_at=None,
+    ) -> dict:
+        """Change a video's privacy and scheduled publish time (``videos.update``, part=status).
+
+        ``videos.update`` replaces the whole ``status`` part: a writable field
+        left out is reset to its default, which would silently undo the AI
+        disclosure or the made-for-kids answer given at upload. So the current
+        status is read first and sent back with only the privacy and
+        ``publishAt`` changed. ``publish_at=None`` clears any scheduled time.
+        """
+        current = self.get_video_status(access_token, video_id)
+        status = {key: current[key] for key in _WRITABLE_VIDEO_STATUS_KEYS if key in current}
+        status["privacyStatus"] = privacy_status
+        status.pop("publishAt", None)
+        when = youtube_publish_at(publish_at)
+        if when:
+            status["privacyStatus"] = "private"
+            status["publishAt"] = when
+        resp = self._request(
+            "PUT",
+            f"{API_BASE}/videos",
+            access_token=access_token,
+            params={"part": "status"},
+            json={"id": video_id, "status": status},
+        )
+        return (self._safe_json(resp) or {}).get("status") or status
 
     # ------------------------------------------------------------------
     # Comments
