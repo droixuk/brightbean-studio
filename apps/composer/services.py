@@ -85,6 +85,7 @@ def create_post(
     author=None,
     status: str = "draft",
     platform_overrides: dict[Any, dict[str, str | None]] | None = None,
+    platform_extra: dict | None = None,
 ):
     """Create a ``Post`` + one ``PlatformPost`` for ``social_account``.
 
@@ -113,6 +114,10 @@ def create_post(
     * Media assets are attached in order by their position in
       ``media_asset_ids``. They must already live in the workspace's
       media library.
+    * ``platform_extra`` is the new ``PlatformPost``'s per-platform settings
+      (e.g. the validated ``youtube`` object of the API). It is written in the
+      same transaction as the row, so the publisher never sees the post
+      without it.
 
     Returns the persisted ``Post`` with one ``PlatformPost`` child.
     """
@@ -179,6 +184,7 @@ def create_post(
         reason = publish_blocker(
             social_account,
             media_types=usable_media_types(asset_map.values()),
+            platform_extra=platform_extra,
         )
         if reason:
             raise ValueError(reason)
@@ -211,6 +217,7 @@ def create_post(
             platform_specific_title=override.get("title"),
             platform_specific_caption=override.get("caption"),
             platform_specific_first_comment=override.get("first_comment"),
+            platform_extra=dict(platform_extra or {}),
         )
         for position, (_mid, u) in enumerate(resolved):
             # ``u`` is validated non-None and present in ``asset_map`` above
@@ -226,6 +233,12 @@ def create_post(
     # PlatformPost directly so this is just for listings/UI, but the
     # composer view code relies on it.
     sync_post_scheduled_at(post)
+    if status == "scheduled":
+        # A YouTube "upload now" post starts its upload at once rather than on
+        # the publish cycle's next sweep. A no-op for every other row.
+        from apps.publisher.youtube_publish_at import request_sync_for_post
+
+        request_sync_for_post(post)
     return post
 
 
@@ -306,6 +319,21 @@ def transition_platform_post(
     return platform_post
 
 
+def _cloned_youtube_settings(extra):
+    """A YouTube row's settings for a clone: what was authored, not what happened.
+
+    Drops the copied ``videos.insert`` resource fields and BrightBean's record
+    of the source video (``youtube_remote``: thumbnail outcome, last push,
+    deletion), which describes that one video and not the copy's.
+    """
+    from apps.composer.youtube_settings import REMOTE_KEY
+    from apps.social_accounts.youtube_compliance import authored_youtube_settings
+
+    extra = authored_youtube_settings(extra)
+    extra.pop(REMOTE_KEY, None)
+    return extra
+
+
 def clone_post(post, *, author=None):
     """Create a fresh DRAFT duplicate of *post* (Clone / Repost).
 
@@ -318,7 +346,6 @@ def clone_post(post, *, author=None):
     from django.db import transaction
 
     from apps.composer.models import PlatformPost, Post, PostMedia
-    from apps.social_accounts.youtube_compliance import authored_youtube_settings
 
     with transaction.atomic():
         new_post = Post.objects.create(
@@ -344,7 +371,7 @@ def clone_post(post, *, author=None):
                         platform_specific_first_comment=pp.platform_specific_first_comment,
                         platform_specific_media=copy.deepcopy(pp.platform_specific_media),
                         platform_extra=copy.deepcopy(
-                            authored_youtube_settings(pp.platform_extra)
+                            _cloned_youtube_settings(pp.platform_extra)
                             if pp.social_account.platform == "youtube"
                             else pp.platform_extra or {}
                         ),
@@ -482,6 +509,14 @@ def publish_blocker(social_account, *, media_types, platform_extra: dict | None 
         return reason
     if social_account.platform == "pinterest" and not (platform_extra or {}).get("board_id"):
         return "Pinterest needs a board for every pin. Choose one for this post in the composer before scheduling it."
+    if social_account.platform == "youtube" and platform_extra:
+        # One language code YouTube doesn't know fails the whole videos.insert,
+        # so it is stopped here, before an upload, with a sentence that says why.
+        from apps.composer.youtube_settings import settings_errors
+
+        errors = settings_errors(platform_extra, social_account)
+        if errors:
+            return "YouTube: " + " ".join(errors)
     return ""
 
 

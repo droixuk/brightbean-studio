@@ -49,6 +49,10 @@ SERVE_MEDIA = True
 CUSTOM_SIGNUP_URL = ""
 SIGNUP_MODE = "open"
 
+# Never ask YouTube for categories/languages from a test; the fallback lists
+# stand in. Tests of the live path turn it on and mock the provider.
+YOUTUBE_LIVE_OPTIONS = False
+
 # Use simple static files storage in tests (no manifest/collectstatic needed)
 STORAGES["staticfiles"] = {  # noqa: F405
     "BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage",

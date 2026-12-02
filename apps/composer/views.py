@@ -34,6 +34,7 @@ from apps.media_library.models import MediaAsset
 from apps.media_library.validators import ALLOWED_MIME_TYPES, get_accepted_file_types, sniff_mime
 from apps.members.decorators import membership_permissions, require_permission, require_post_edit
 from apps.members.models import WorkspaceMembership
+from apps.publisher import youtube_video
 from apps.social_accounts.models import SocialAccount
 from apps.workspaces.models import Workspace
 from providers import is_video_only, requires_media
@@ -72,6 +73,8 @@ from .services import (
     usable_media_types,
 )
 from .status import READONLY_STATUSES, derive_post_status
+from .youtube_settings import apply_updates as apply_youtube_updates
+from .youtube_settings import parse_composer_form as parse_youtube_composer_form
 
 logger = logging.getLogger(__name__)
 
@@ -81,14 +84,24 @@ MAX_CSV_UPLOAD_BYTES = 5 * 1024 * 1024  # 5 MB cap on CSV planner imports
 _QUEUE_FULL_MSG = "No open posting slot within the scheduling horizon — add posting slots or free one up."
 
 
-# YouTube platform_extra keys the composer form does not edit; kept on save.
-# The last four are the "upload now, YouTube publishes at the scheduled time"
-# opt-in and the state the publisher records for it (see
-# apps.publisher.youtube_publish_at) — dropping that state on a save would make
-# the publisher upload the video a second time.
+# YouTube platform_extra keys a composer save keeps unless the form's own
+# section for them says otherwise. The settings below are edited by the panel's
+# "More settings" and "Languages" sections, each gated on a hidden
+# ``yt_*_present_<acc>`` marker, so a save from a form that didn't render them
+# (or from outside the composer) never wipes what the API or an admin set.
+# The upload-now opt-in and the state the publisher records for it (see
+# apps.publisher.youtube_publish_at) must survive too — dropping that state on a
+# save would make the publisher upload the video a second time — as must
+# BrightBean's record of the uploaded video (apps.publisher.youtube_video).
 YOUTUBE_EXTRA_KEPT_ON_SAVE = (
     "category_id",
     "contains_synthetic_media",
+    "has_paid_product_placement",
+    "notify_subscribers",
+    "license",
+    "embeddable",
+    "public_stats_viewable",
+    "recording_date",
     "default_language",
     "default_audio_language",
     "localizations",
@@ -96,6 +109,7 @@ YOUTUBE_EXTRA_KEPT_ON_SAVE = (
     "uploaded_for_publish_at",
     "publish_at_video_id",
     "publish_at_platform_post",
+    "youtube_remote",
 )
 
 
@@ -400,6 +414,13 @@ def _sync_platform_posts(request, post, workspace, initial_status=None):
                     pp.platform_extra["schedule_mode"] = "upload_now"
                 else:
                     pp.platform_extra.pop("schedule_mode", None)
+            # "More settings" and "Languages": validated by save_post already
+            # (_validate_youtube_fields), each applied only when its section's
+            # marker came with the form.
+            yt_updates, _errors = parse_youtube_composer_form(
+                request.POST, acc_id, account=account, existing_extra=pp.platform_extra
+            )
+            pp.platform_extra = apply_youtube_updates(pp.platform_extra, yt_updates)
 
         elif account.platform == "pinterest":
             board_id = request.POST.get(f"pin_board_id_{acc_id}", "").strip()
@@ -483,6 +504,35 @@ def _validate_pinterest_board_selection(request, post, workspace):
                 {"errors": {"pinterest_board": f"Select a Pinterest board for {account.account_name}."}},
                 status=400,
             )
+    return None
+
+
+def _validate_youtube_fields(request, post, workspace):
+    """A 400 naming what is wrong with a selected YouTube account's settings.
+
+    Covers the panel's "More settings" and "Languages" sections: an unknown
+    language code fails YouTube's whole upload, so it is refused here, on save,
+    rather than at the publish time.
+    """
+    selected_ids = _parse_selected_account_ids(request.POST.get("selected_accounts", ""))
+    if not selected_ids:
+        return None
+    accounts = SocialAccount.objects.filter(id__in=selected_ids, workspace=workspace, platform="youtube")
+    for account in accounts:
+        existing = {}
+        if post.pk:
+            existing = (
+                PlatformPost.objects.filter(post=post, social_account=account)
+                .values_list("platform_extra", flat=True)
+                .first()
+                or {}
+            )
+        _updates, errors = parse_youtube_composer_form(
+            request.POST, account.id, account=account, existing_extra=existing
+        )
+        if errors:
+            name = account.account_name or account.account_handle or "YouTube"
+            return JsonResponse({"errors": {"youtube": [f"{name}: {error}" for error in errors]}}, status=400)
     return None
 
 
@@ -957,6 +1007,16 @@ def compose(request, workspace_id, post_id=None):
         pp for pp in platform_post_list if pp.first_comment_status == PlatformPost.FirstCommentStatus.FAILED
     ]
 
+    # YouTube rows with a video on YouTube (published, or uploaded early with
+    # "upload now") get the "YouTube video" panel: push edits, unlist, delete,
+    # and the "Finish in YouTube Studio" checklist.
+    youtube_video_panels = []
+    for pp in platform_post_list:
+        if pp.social_account.platform != "youtube":
+            continue
+        if youtube_video.video_id(pp) or youtube_video.is_deleted(pp):
+            youtube_video_panels.append(youtube_video.panel_context(pp))
+
     # Build media_items for the initial preview render
     media_items = [_preview_media_item(att.media_asset) for att in media_attachments]
     if not media_items:
@@ -1045,12 +1105,27 @@ def compose(request, workspace_id, post_id=None):
         "account_scope": account_filter if (post_id and account_filter) else "",
         "failed_platform_posts": failed_platform_posts,
         "failed_first_comments": failed_first_comments,
+        "youtube_video_panels": youtube_video_panels,
+        "youtube_fallback_options": _youtube_fallback_options(),
         "unsplash_enabled": bool(settings.UNSPLASH_ACCESS_KEY),
         # The file picker offers what upload_media will accept (it validates by
         # the bytes, through the media library), not every image/* and video/*.
         "media_input_accept": get_accepted_file_types("image", "video"),
     }
     return render(request, "composer/compose.html", context)
+
+
+def _youtube_fallback_options():
+    """Categories and languages the YouTube panel starts with, before its own fetch.
+
+    The languages are YouTube's cached live list when there is one (they don't
+    depend on the channel); categories depend on the channel's region, so the
+    panel fetches those per account (``youtube_options``).
+    """
+    from .youtube_settings import FALLBACK_CATEGORIES
+    from .youtube_settings import languages as youtube_languages
+
+    return {"categories": list(FALLBACK_CATEGORIES), "languages": youtube_languages(None)[0]}
 
 
 def _transition_post_children(post, target, *, allow_via_draft=True, only=None):
@@ -1215,6 +1290,10 @@ def save_post(request, workspace_id, post_id=None):
     gbp_error = _validate_google_business_fields(request, workspace)
     if gbp_error is not None:
         return gbp_error
+
+    youtube_error = _validate_youtube_fields(request, post, workspace)
+    if youtube_error is not None:
+        return youtube_error
 
     media_error = _validate_required_media(request, post, workspace, action)
     if media_error is not None:
@@ -2527,6 +2606,153 @@ def tiktok_creator_info(request, workspace_id, account_id):
             "max_video_post_duration_sec": info.get("max_video_post_duration_sec"),
         }
     )
+
+
+@login_required
+@require_GET
+def youtube_options(request, workspace_id, account_id):
+    """Categories and languages for one YouTube account's composer panel.
+
+    Read from YouTube with the channel's token (``videoCategories.list`` for its
+    region, ``i18nLanguages.list``; 1 unit each, cached for a week). When
+    YouTube can't be asked the built-in lists come back with
+    ``source: "fallback"``, so the panel always has something to show.
+    """
+    from .youtube_settings import categories as youtube_categories
+    from .youtube_settings import languages as youtube_languages
+
+    workspace = _get_workspace(request, workspace_id)
+    account = get_object_or_404(SocialAccount, id=account_id, workspace=workspace, platform="youtube")
+    category_rows, category_source = youtube_categories(account)
+    language_rows, language_source = youtube_languages(account)
+    return JsonResponse(
+        {
+            "categories": category_rows,
+            "languages": language_rows,
+            "source": {"categories": category_source, "languages": language_source},
+        }
+    )
+
+
+_YOUTUBE_VIDEO_ACTIONS = frozenset({"push", "compare", "unlist", "delete"})
+
+
+def _apply_youtube_form(request, post, pp) -> str:
+    """Apply the composer's YouTube fields for ``pp`` to it in memory; "" or an error.
+
+    Used by "Push changes to YouTube" and "Compare with YouTube", which send the
+    whole composer form. A published post is read-only in the composer, so this
+    is the only way its YouTube settings change: the title and description the
+    form holds for YouTube are kept as this row's own (a YouTube override), never
+    written to the post's shared fields, which other platforms' records use.
+    """
+    acc_id = str(pp.social_account_id)
+    if f"yt_privacy_status_{acc_id}" not in request.POST:
+        return ""  # the form wasn't sent with the action: use what is saved
+    updates, errors = parse_youtube_composer_form(
+        request.POST, acc_id, account=pp.social_account, existing_extra=pp.platform_extra
+    )
+    if errors:
+        return " ".join(errors)
+    privacy_status = request.POST.get(f"yt_privacy_status_{acc_id}", "public")
+    if privacy_status not in ("public", "unlisted", "private"):
+        privacy_status = "public"
+    extra = dict(pp.platform_extra or {})
+    extra["privacy_status"] = privacy_status
+    extra["self_declared_made_for_kids"] = request.POST.get(f"yt_made_for_kids_{acc_id}") == "true"
+    extra["tags"] = parse_and_truncate_youtube_tag_string(request.POST.get(f"yt_tags_{acc_id}", ""))
+    extra["thumbnail_asset_id"] = request.POST.get(f"yt_thumbnail_asset_id_{acc_id}", "").strip() or None
+    pp.platform_extra = apply_youtube_updates(extra, updates)
+
+    if "title" in request.POST or "caption" in request.POST:
+        title = request.POST.get(f"override_title_{acc_id}", "").strip() or request.POST.get("title", post.title)
+        caption = request.POST.get(f"override_caption_{acc_id}", "").strip() or request.POST.get(
+            "caption", post.caption
+        )
+        pp.platform_specific_title = None if title == post.title else title
+        pp.platform_specific_caption = None if caption == post.caption else caption
+    return ""
+
+
+def _youtube_push_message(result) -> str:
+    changed = ", ".join(field.replace("_", " ") for field in result.changed)
+    if result.dry_run:
+        message = f"Different on YouTube: {changed}." if changed else "YouTube already matches BrightBean."
+    else:
+        message = f"Sent to YouTube: {changed}." if changed else "Nothing to send: YouTube already matches."
+    if result.not_updatable:
+        fields = ", ".join(field.replace("_", " ") for field in result.not_updatable)
+        message += f" Not changeable through YouTube's API after upload: {fields} (change it in YouTube Studio)."
+    return message
+
+
+@login_required
+@require_permission("create_posts")
+@require_POST
+def youtube_video_action(request, workspace_id, post_id, platform_post_id, action):
+    """The "YouTube video" panel's buttons: push, compare, unlist, delete.
+
+    Explicit actions only — nothing here runs on a save. Every action but
+    "compare" changes a live video, so it needs ``publish_directly``; "delete"
+    also needs ``confirm=delete`` in the request (the panel asks first).
+    Returns the re-rendered panel.
+    """
+    workspace = _get_workspace(request, workspace_id)
+    post = get_object_or_404(Post, id=post_id, workspace=workspace)
+    if action not in _YOUTUBE_VIDEO_ACTIONS:
+        raise Http404
+    membership = request.workspace_membership
+    perms = membership.effective_permissions if membership else {}
+    if post.author != request.user and not perms.get("edit_others_posts", False):
+        raise PermissionDenied("You do not have permission to edit this post.")
+    if action != "compare" and not perms.get("publish_directly", False):
+        raise PermissionDenied("Changing a video on YouTube needs the permission to publish directly.")
+    pp = get_object_or_404(
+        PlatformPost.objects.select_related("social_account", "post__author"),
+        id=platform_post_id,
+        post=post,
+        social_account__platform="youtube",
+    )
+
+    message = ""
+    error = ""
+    try:
+        if action in ("push", "compare"):
+            error = _apply_youtube_form(request, post, pp)
+            if not error:
+                if action == "push":
+                    pp.save(
+                        update_fields=[
+                            "platform_extra",
+                            "platform_specific_title",
+                            "platform_specific_caption",
+                            "updated_at",
+                        ]
+                    )
+                result = youtube_video.push_changes(pp, user=request.user, dry_run=action == "compare")
+                message = _youtube_push_message(result)
+        elif action == "unlist":
+            youtube_video.unlist_video(pp, user=request.user)
+            message = "The video is now unlisted on YouTube."
+        elif action == "delete":
+            if request.POST.get("confirm") != "delete":
+                error = "Deleting needs confirmation."
+            else:
+                youtube_video.delete_video(pp, user=request.user)
+                message = "The video was deleted from YouTube."
+    except youtube_video.YouTubeVideoError as exc:
+        error = str(exc)
+
+    pp.refresh_from_db()
+    context = {
+        "panel": youtube_video.panel_context(pp),
+        "workspace": workspace,
+        "post": post,
+        "can_publish": perms.get("publish_directly", False),
+        "message": message,
+        "error": error,
+    }
+    return render(request, "composer/partials/youtube_video_panel.html", context)
 
 
 @login_required

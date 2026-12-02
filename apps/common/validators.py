@@ -174,27 +174,17 @@ def safe_xml_fromstring(body: bytes, *, max_bytes: int = MAX_XML_BYTES) -> ET.El
 def parse_and_truncate_youtube_tag_string(raw: str) -> list[str]:
     """YouTube-specific tag normalization for HTML form POSTs.
 
-    YouTube's Data API caps total tag-list characters at 500 (delimiters counted);
-    we cap individual tag length at MAX_YT_TAG_LENGTH as a defensive bound. Excess
-    input is silently dropped.
+    YouTube's Data API caps total tag-list characters at 500, counting the commas
+    between tags and the two quotation marks it wraps around a tag that contains
+    a space (``providers.youtube.youtube_tags_length``); we cap individual tag
+    length at MAX_YT_TAG_LENGTH as a defensive bound. Excess input is silently
+    dropped.
     """
+    from providers.youtube import fit_youtube_tags
+
     if not raw:
         return []
-    parts = [t.strip() for t in raw.split(",") if t.strip()]
-    out: list[str] = []
-    seen: set[str] = set()
-    total = 0
-    for t in parts:
-        t = t[:MAX_YT_TAG_LENGTH]
-        if t in seen:
-            continue
-        cost = len(t) + (1 if out else 0)
-        if total + cost > MAX_YT_TAGS_TOTAL_CHARS:
-            break
-        seen.add(t)
-        out.append(t)
-        total += cost
-    return out
+    return fit_youtube_tags(raw.split(","), max_tag_chars=MAX_YT_TAG_LENGTH)
 
 
 # Anything that renders into an email Subject has to survive the trip. Django

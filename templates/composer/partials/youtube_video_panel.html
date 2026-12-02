@@ -1,0 +1,141 @@
+{% comment %}
+"YouTube video" panel (DROIX): one YouTube row whose video is on YouTube.
+
+Context: ``panel`` (apps.publisher.youtube_video.panel_context), ``workspace``,
+``post``, ``can_publish``; optional ``message`` / ``error`` from the last action.
+Rendered inside the composer form, so a button's request carries the whole form
+(HTMX includes the enclosing form's values): "Push" and "Compare" read the
+YouTube fields from it. Each button names its own target and swap — the form's
+``hx-swap="none"`` would otherwise be inherited.
+{% endcomment %}
+<div id="yt-video-panel-{{ panel.pp.id }}" class="border border-stone-200 rounded-xl bg-white p-4 space-y-3"
+     x-data="{
+         doneKey: 'bb-yt-checklist:{{ request.user.pk }}:{{ panel.pp.id }}',
+         done: [],
+         init() { try { this.done = JSON.parse(localStorage.getItem(this.doneKey) || '[]') || []; } catch (e) { this.done = []; } },
+         toggleDone(key) {
+             this.done = this.done.includes(key) ? this.done.filter(k => k !== key) : [...this.done, key];
+             try { localStorage.setItem(this.doneKey, JSON.stringify(this.done)); } catch (e) {}
+         },
+     }">
+    <div class="flex items-start justify-between gap-3 flex-wrap">
+        <div class="space-y-0.5">
+            <div class="text-xs font-semibold text-stone-700">
+                YouTube video · {{ panel.pp.social_account.account_name|default:panel.pp.social_account.account_handle }}
+            </div>
+            <div class="text-[11px] text-stone-500">
+                {% if panel.deleted %}
+                    Deleted from YouTube{% if panel.video_id %} (was {{ panel.video_id }}){% endif %}.
+                {% elif panel.published %}
+                    Published · {{ panel.video_id }}
+                {% elif panel.waiting_for_publish_at %}
+                    Uploaded early, private · YouTube makes it public at the scheduled time · {{ panel.video_id }}
+                {% else %}
+                    Uploaded, private · {{ panel.video_id }}
+                {% endif %}
+            </div>
+        </div>
+        {% if not panel.deleted %}
+        <div class="flex items-center gap-3 text-xs font-semibold">
+            <a href="{{ panel.watch_url }}" target="_blank" rel="noopener noreferrer" class="text-stone-600 underline underline-offset-2 hover:text-orange-600">Watch</a>
+            <a href="{{ panel.studio_url }}" target="_blank" rel="noopener noreferrer" class="text-stone-600 underline underline-offset-2 hover:text-orange-600">Open in YouTube Studio</a>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if message %}
+    <p class="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800" role="status">{{ message }}</p>
+    {% endif %}
+    {% if error %}
+    <p class="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700" role="alert">{{ error }}</p>
+    {% endif %}
+
+    {% if panel.thumbnail.status == "failed" %}
+    <p class="px-3 py-2 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+        <span class="font-semibold">Custom thumbnail not set.</span> {{ panel.thumbnail.error }}
+        Push changes to YouTube to try again, or set it in YouTube Studio.
+    </p>
+    {% elif panel.thumbnail.status == "pending" %}
+    <p class="text-[11px] text-stone-500">The custom thumbnail is set once YouTube finishes processing this Short.</p>
+    {% endif %}
+
+    {% if panel.last_action.action %}
+    <p class="text-[11px] text-stone-500">
+        Last {{ panel.last_action.action }}{% if panel.last_action.by %} by {{ panel.last_action.by }}{% endif %}:
+        {% if panel.last_action.error %}
+            <span class="text-red-600">failed — {{ panel.last_action.error }}</span>
+        {% elif panel.last_action.action == "push" %}
+            {% if panel.last_action.changed %}changed {{ panel.last_action.changed|join:", " }}{% else %}nothing differed{% endif %}
+        {% else %}
+            done
+        {% endif %}
+        {% if panel.last_action_at %}<span class="text-stone-400">({{ panel.last_action_at|date:"j M Y, H:i" }})</span>{% endif %}
+    </p>
+    {% endif %}
+
+    {% if not panel.deleted and can_publish %}
+    <div class="flex items-center gap-2 flex-wrap">
+        <button type="button"
+                hx-post="{% url 'composer:youtube_video_action' workspace_id=workspace.id post_id=post.id platform_post_id=panel.pp.id action='compare' %}"
+                hx-target="#yt-video-panel-{{ panel.pp.id }}" hx-swap="outerHTML"
+                class="text-xs font-semibold px-3 py-1.5 rounded-lg border border-stone-200 text-stone-700 hover:border-orange-400 hover:text-orange-600 cursor-pointer">
+            Compare with YouTube
+        </button>
+        <button type="button"
+                hx-post="{% url 'composer:youtube_video_action' workspace_id=workspace.id post_id=post.id platform_post_id=panel.pp.id action='push' %}"
+                hx-target="#yt-video-panel-{{ panel.pp.id }}" hx-swap="outerHTML"
+                hx-confirm="Send this post's YouTube title, description, tags, category, languages, translations, settings and thumbnail to the video? Anything edited in YouTube Studio for those fields is replaced (translations added in Studio are kept)."
+                class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-stone-800 text-white hover:bg-stone-900 cursor-pointer">
+            Push changes to YouTube
+        </button>
+        {% if panel.published %}
+        <button type="button"
+                hx-post="{% url 'composer:youtube_video_action' workspace_id=workspace.id post_id=post.id platform_post_id=panel.pp.id action='unlist' %}"
+                hx-target="#yt-video-panel-{{ panel.pp.id }}" hx-swap="outerHTML"
+                hx-confirm="Make this video unlisted on YouTube? Only people with the link will be able to watch it."
+                class="text-xs font-semibold px-3 py-1.5 rounded-lg border border-stone-200 text-stone-700 hover:border-orange-400 hover:text-orange-600 cursor-pointer">
+            Unlist
+        </button>
+        {% endif %}
+        {% if panel.can_delete %}
+        <button type="button"
+                hx-post="{% url 'composer:youtube_video_action' workspace_id=workspace.id post_id=post.id platform_post_id=panel.pp.id action='delete' %}"
+                hx-target="#yt-video-panel-{{ panel.pp.id }}" hx-swap="outerHTML"
+                hx-vals='{"confirm": "delete"}'
+                hx-confirm="Delete this video from YouTube for good? Its views, comments and likes go with it. This can't be undone; the post stays in BrightBean as a record."
+                class="text-xs font-semibold px-3 py-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer">
+            Delete from YouTube
+        </button>
+        {% endif %}
+    </div>
+    <p class="text-[11px] text-stone-400">
+        Edits to this post's YouTube settings reach YouTube only when you push them. Compare shows what differs first.
+    </p>
+    {% elif not panel.deleted %}
+    <p class="text-[11px] text-stone-400">Changing the video on YouTube needs the permission to publish directly.</p>
+    {% endif %}
+
+    {% if panel.checklist %}
+    <div class="border-t border-stone-100 pt-3 space-y-2">
+        <div class="text-[11px] font-semibold text-stone-400 uppercase tracking-wider">Finish in YouTube Studio</div>
+        <ul class="space-y-1.5">
+            {% for item in panel.checklist %}
+            <li class="flex items-start gap-2">
+                <input type="checkbox" id="yt-check-{{ panel.pp.id }}-{{ item.key }}"
+                       :checked="done.includes('{{ item.key }}')"
+                       @change="toggleDone('{{ item.key }}')"
+                       class="w-4 h-4 mt-0.5 rounded border-stone-300 text-orange-500 focus:ring-orange-200">
+                <label for="yt-check-{{ panel.pp.id }}-{{ item.key }}" class="text-sm text-stone-700"
+                       :class="done.includes('{{ item.key }}') && 'line-through text-stone-400'">
+                    {{ item.label }}
+                    <span class="block text-[11px] text-stone-400 font-normal">{{ item.help }}</span>
+                </label>
+                <a href="{{ item.url }}" target="_blank" rel="noopener noreferrer"
+                   class="ml-auto text-[11px] font-semibold text-stone-500 underline underline-offset-2 hover:text-orange-600 flex-shrink-0">Open</a>
+            </li>
+            {% endfor %}
+        </ul>
+        <p class="text-[11px] text-stone-400">YouTube's API can't set these. Ticks are saved in this browser only.</p>
+    </div>
+    {% endif %}
+</div>

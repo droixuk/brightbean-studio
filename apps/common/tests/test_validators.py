@@ -110,6 +110,15 @@ class ParseAndTruncateYoutubeTagStringTest(SimpleTestCase):
     def test_strips_whitespace(self):
         self.assertEqual(parse_and_truncate_youtube_tag_string("  a  ,  b  "), ["a", "b"])
 
+    def test_tags_with_spaces_count_their_quotes(self):
+        # YouTube wraps a tag containing a space in quotes, and the quotes count
+        # toward the 500: 24 x (19 + 2) + 23 commas = 527, so only 22 fit (483).
+        raw = ",".join(f"tag number {i:03d} long" for i in range(24))
+        out = parse_and_truncate_youtube_tag_string(raw)
+        self.assertEqual(len(out), 22)
+        quoted = sum(len(t) + (2 if " " in t else 0) for t in out) + len(out) - 1
+        self.assertLessEqual(quoted, MAX_YT_TAGS_TOTAL_CHARS)
+
 
 class IsSafeUrlTest(SimpleTestCase):
     """SSRF guard: reject non-http(s) and private/reserved IPs."""

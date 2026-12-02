@@ -54,6 +54,19 @@ def sync_youtube_publish_at(platform_post_id):
 
 
 @background(schedule=0)
+def set_youtube_thumbnail(platform_post_id, asset_id, attempt=0):
+    """Set a YouTube Short's custom thumbnail once YouTube has processed the video.
+
+    See ``apps.publisher.youtube_video.run_deferred_thumbnail``; it re-queues
+    itself while the video is still processing.
+    """
+    from apps.publisher.youtube_video import run_deferred_thumbnail
+
+    outcome = run_deferred_thumbnail(platform_post_id, asset_id, attempt)
+    logger.info("Deferred YouTube thumbnail for PlatformPost %s: %s", platform_post_id, outcome)
+
+
+@background(schedule=0)
 def confirm_pending_publishes():
     """Settle posts left in ``publishing``.
 

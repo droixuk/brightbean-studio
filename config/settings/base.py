@@ -651,6 +651,12 @@ PUBLISHER_MAX_CONCURRENT_PLATFORM_PUBLISHES = env.int("PUBLISHER_MAX_CONCURRENT_
 # on a deployment that has run before.)
 INBOX_PLATFORM_MIN_POLL_SECONDS = {"youtube": env.int("INBOX_YOUTUBE_MIN_POLL_SECONDS", default=1800)}
 
+# YouTube composer options (DROIX): the assignable categories
+# (``videoCategories.list``) and language ids (``i18nLanguages.list``) are read
+# from YouTube with the channel's token, 1 unit each, and cached for a week.
+# Off, BrightBean uses its built-in fallback lists only (the test suite does).
+YOUTUBE_LIVE_OPTIONS = env.bool("YOUTUBE_LIVE_OPTIONS", default=True)
+
 # How often an account's entire comment history is walked. The routine poll
 # stops early to protect the budget, which means a reply to a thread older than
 # its lookback is invisible to it; this is the sweep that finds those. Weekly
