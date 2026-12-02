@@ -53,6 +53,7 @@ from providers import VIDEO_POST_TYPES, get_provider
 from providers.exceptions import ProviderError, PublishError, RateLimitError
 from providers.types import PostType, PublishContent, PublishState
 
+from . import youtube_publish_at
 from .models import PublishLog, RateLimitState
 
 logger = logging.getLogger(__name__)
@@ -621,9 +622,19 @@ class PublishEngine:
             self._schedule_retry(platform_post, error_msg, user_message=PUBLISH_RATE_LIMIT_MESSAGE)
             return {"success": False, "error": error_msg}
 
+        if youtube_publish_at.is_managed(platform_post) and youtube_publish_at.sync_in_progress(platform_post):
+            # The early upload (or a YouTube status change) for this row is
+            # still running: publishing now would put a second copy on the
+            # channel. Put it back and look again in a minute.
+            self._defer_for_youtube_sync(platform_post)
+            return {"success": False, "error": "Early YouTube upload still in progress"}
+
         try:
-            # Get the provider for this platform
-            result = self._dispatch_to_provider(platform_post, media_cache=media_cache)
+            # A YouTube post uploaded ahead of time (schedule_mode=upload_now)
+            # is finished without a second upload; anything else is published.
+            result = self._finish_youtube_publish_at(platform_post)
+            if result is None:
+                result = self._dispatch_to_provider(platform_post, media_cache=media_cache)
 
             duration_ms = int((time.monotonic() - start_time) * 1000)
 
@@ -664,7 +675,7 @@ class PublishEngine:
                     platform_post.status = PlatformPost.Status.PUBLISHING
                 else:
                     platform_post.status = PlatformPost.Status.PUBLISHED
-                    platform_post.published_at = timezone.now()
+                    platform_post.published_at = result.get("published_at") or timezone.now()
                 platform_post.save()
 
                 if not result.get("async_publish"):
@@ -732,6 +743,116 @@ class PublishEngine:
                 self._fail_permanently(platform_post, error_msg, user_message=user_message)
             return {"success": False, "error": error_msg}
 
+    # ------------------------------------------------------------------
+    # YouTube: upload now, go public at the scheduled time (DROIX)
+    # ------------------------------------------------------------------
+
+    def upload_for_publish_at(self, platform_post, publish_at) -> bool:
+        """Upload a scheduled YouTube post now, for YouTube to publish at ``publish_at``.
+
+        Same media, thumbnail and credential path as a normal publish (it is
+        ``_dispatch_to_provider`` with ``publish_at`` added). The row stays
+        ``scheduled``; the video id and URL go where a publish puts them, and
+        ``youtube_publish_at.record_state`` marks it uploaded. A failure is
+        logged and surfaced like a publish failure (``publish_error`` plus the
+        author's notification) but leaves the row scheduled, so the next
+        attempt — or the normal upload at the scheduled time — still happens.
+        """
+        start_time = time.monotonic()
+        try:
+            result = self._dispatch_to_provider(platform_post, extra_overrides={"publish_at": publish_at})
+        except Exception as e:
+            PublishLog.objects.create(
+                platform_post=platform_post,
+                attempt_number=platform_post.retry_count + 1,
+                error_message=f"Early YouTube upload: {e}",
+                duration_ms=int((time.monotonic() - start_time) * 1000),
+            )
+            logger.warning("Early YouTube upload failed for PlatformPost %s: %s", platform_post.id, e)
+            youtube_publish_at._record_failure(
+                platform_post,
+                f"{youtube_publish_at.EARLY_UPLOAD_FAILED_PREFIX} {friendly_publish_error(e)}",
+            )
+            return False
+
+        video_id = result.get("platform_post_id") or ""
+        if not video_id:
+            youtube_publish_at._record_failure(
+                platform_post, f"{youtube_publish_at.EARLY_UPLOAD_FAILED_PREFIX} YouTube returned no video id."
+            )
+            return False
+        # Recorded first: it is the only thing that stops a second upload.
+        youtube_publish_at.record_state(platform_post, video_id=video_id, publish_at=publish_at, set_handle=True)
+        logger.info("Uploaded PlatformPost %s to YouTube as %s, public at %s", platform_post.id, video_id, publish_at)
+        try:
+            PublishLog.objects.create(
+                platform_post=platform_post,
+                attempt_number=platform_post.retry_count + 1,
+                status_code=result.get("status_code", 200),
+                response_body=f"Uploaded early as {video_id}; YouTube publishes it at {publish_at.isoformat()}",
+                duration_ms=int((time.monotonic() - start_time) * 1000),
+            )
+        except Exception:
+            logger.warning("Could not log the early upload of PlatformPost %s", platform_post.id, exc_info=True)
+        return True
+
+    @staticmethod
+    def _defer_for_youtube_sync(platform_post):
+        """Return a due row to ``scheduled`` while its early upload finishes.
+
+        A targeted UPDATE, not ``_schedule_retry``'s full save: the upload
+        writes its state into ``platform_extra`` while this row is held, and
+        saving this (older) copy back would erase it — and with it the only
+        record that the video is already on YouTube. Not counted against
+        MAX_RETRIES; the lock it waits on expires on its own.
+        """
+        PlatformPost.objects.filter(id=platform_post.id, status=PlatformPost.Status.PUBLISHING).update(
+            status=PlatformPost.Status.SCHEDULED,
+            retry_count=max(platform_post.retry_count, 1),
+            next_retry_at=timezone.now() + timedelta(seconds=RETRY_BACKOFF[0]),
+            publish_error="Waiting for the early YouTube upload to finish.",
+            updated_at=timezone.now(),
+        )
+        logger.info("PlatformPost %s waits for its early YouTube upload to finish", platform_post.id)
+
+    def _finish_youtube_publish_at(self, platform_post):
+        """At the due time, finish a post already uploaded with a publishAt.
+
+        Returns a publish result without uploading anything, or None when the
+        row was never uploaded early (it then publishes normally). YouTube makes
+        the video public itself at publishAt; when the publish time it holds is
+        not this one (cancelled, or re-timed too close to move it), the video is
+        made public now with one ``videos.update`` instead.
+        """
+        if not youtube_publish_at.is_managed(platform_post):
+            return None
+        state = youtube_publish_at.early_upload(platform_post)
+        if state is None:
+            return None
+
+        now = timezone.now()
+        if state.publish_at is not None and state.publish_at <= now:
+            # YouTube has published it (or does so this second).
+            published_at = state.publish_at
+            target = youtube_publish_at.effective_scheduled_at(platform_post)
+            if youtube_publish_at.same_instant(state.publish_at, target):
+                published_at = target
+        else:
+            provider, access_token = _provider_and_access_token(platform_post.social_account)
+            privacy = (platform_post.platform_extra or {}).get("privacy_status") or "public"
+            provider.update_video_status(access_token, state.video_id, privacy_status=privacy, publish_at=None)
+            published_at = timezone.now()
+
+        return {
+            "success": True,
+            "platform_post_id": state.video_id,
+            "url": youtube_publish_at.watch_url(state.video_id),
+            "response": {},
+            "async_publish": False,
+            "published_at": published_at,
+            "status_code": 200,
+        }
+
     @staticmethod
     def _drop_queue_entry(platform_post):
         """Free the queue slot a now-published post was holding.
@@ -753,7 +874,7 @@ class PublishEngine:
                 exc_info=True,
             )
 
-    def _dispatch_to_provider(self, platform_post, media_cache=None):
+    def _dispatch_to_provider(self, platform_post, media_cache=None, extra_overrides=None):
         """Dispatch to the appropriate platform provider.
 
         Resolves credentials, refreshes tokens if needed, builds a
@@ -763,6 +884,10 @@ class PublishEngine:
         ``media_cache`` is the post-level :class:`_SharedMediaCache`; when the
         caller supplies one, the attachment bytes are downloaded once for the
         whole post instead of once per platform, and the caller owns cleanup.
+
+        ``extra_overrides`` is merged over ``platform_extra`` into
+        ``PublishContent.extra`` — the early YouTube upload passes
+        ``publish_at`` this way, and only this way.
         """
         account = platform_post.social_account
         platform = account.platform
@@ -849,6 +974,11 @@ class PublishEngine:
             extra = {"tags": platform_post.post.tags or []}
             platform_extra = platform_post.platform_extra or {}
             extra.update(platform_extra)
+            # Engine-only: a publish_at typed into platform_extra must not turn
+            # an ordinary publish into a private, scheduled one.
+            extra.pop("publish_at", None)
+            if extra_overrides:
+                extra.update(extra_overrides)
 
             # Inject page_id for Facebook from the connected account.
             if platform == "facebook" and "page_id" not in extra:

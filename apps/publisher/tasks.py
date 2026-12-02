@@ -29,6 +29,29 @@ def run_publish_cycle():
     if published:
         logger.info("Publish cycle completed - %d post(s) published", published)
 
+    # YouTube "upload now" posts out of line with YouTube (scheduled, re-timed
+    # or cancelled through a path that doesn't enqueue a sync itself). Only
+    # enqueues: the upload runs on the general lane, never this one.
+    try:
+        from apps.publisher.youtube_publish_at import enqueue_pending_syncs
+
+        enqueue_pending_syncs()
+    except Exception:
+        logger.exception("YouTube publish-at sweep failed")
+
+
+@background(schedule=0)
+def sync_youtube_publish_at(platform_post_id):
+    """Upload a YouTube "upload now" post, or move/cancel its YouTube publish time.
+
+    See ``apps.publisher.youtube_publish_at``. Idempotent: it acts only on what
+    differs between the row and YouTube, so a duplicate enqueue is a no-op.
+    """
+    from apps.publisher.youtube_publish_at import sync_publish_at
+
+    outcome = sync_publish_at(platform_post_id)
+    logger.info("YouTube publish-at sync for PlatformPost %s: %s", platform_post_id, outcome)
+
 
 @background(schedule=0)
 def confirm_pending_publishes():

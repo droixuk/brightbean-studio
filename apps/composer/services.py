@@ -297,6 +297,12 @@ def transition_platform_post(
         platform_post.save(update_fields=list(update_fields))
 
     sync_post_scheduled_at(platform_post.post)
+
+    # YouTube "upload now" posts: upload on schedule, cancel YouTube's publish
+    # time on cancel (REST /schedule and /cancel, MCP). A no-op for other rows.
+    from apps.publisher.youtube_publish_at import request_sync
+
+    request_sync([platform_post])
     return platform_post
 
 
