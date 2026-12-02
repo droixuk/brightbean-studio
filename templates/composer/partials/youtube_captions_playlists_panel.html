@@ -1,0 +1,149 @@
+{% comment %}
+  YouTube captions and playlists panel (DROIX), rendered by
+  apps.publisher.youtube_views and swapped in by youtube_captions_playlists.html.
+  Inputs use form="ytcp-detached" (no such form) and the buttons hx-params, so
+  neither the composer form's fields nor these ever cross over.
+{% endcomment %}
+{% if not pp %}
+    <div>
+        <label class="block text-[11px] font-semibold text-stone-400 uppercase tracking-wider mb-1">Captions &amp; playlists</label>
+        <p class="text-[11px] text-stone-400">{{ notice }}</p>
+    </div>
+{% else %}
+{% url 'youtube_followups:panel' workspace_id=workspace_id post_id=post.id account_id=pp.social_account_id as panel_url %}
+<div id="ytcp-panel-{{ pp.id }}" class="space-y-4" data-testid="youtube-captions-playlists">
+    {% if message %}
+        <p class="px-3 py-2 bg-green-50 border border-green-200 rounded-lg text-xs text-green-800">{{ message }}</p>
+    {% endif %}
+    {% if error %}
+        <p class="px-3 py-2 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700" role="alert">{{ error }}</p>
+    {% endif %}
+
+    {# ---------------- Captions ---------------- #}
+    <div>
+        <label class="block text-[11px] font-semibold text-stone-400 uppercase tracking-wider mb-1">Captions</label>
+        {% if not video_id %}
+            <p class="text-[11px] text-stone-400 mb-1.5">Sent to YouTube once the video is uploaded (at publish, or right away with "Upload now").</p>
+        {% endif %}
+        {% if captions %}
+            <ul class="divide-y divide-stone-100 border border-stone-200 rounded-lg">
+                {% for t in captions %}
+                    <li class="px-3 py-2">
+                        <div class="flex items-center gap-2 text-xs">
+                            <span class="font-medium text-stone-700">{{ t.language_name }}</span>
+                            <span class="text-stone-400">{{ t.language }}</span>
+                            {% if t.name %}<span class="text-stone-500">· {{ t.name }}</span>{% endif %}
+                            <span class="text-stone-400 truncate min-w-0 flex-1" title="{{ t.filename }}">{{ t.filename }}</span>
+                            <span class="shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-medium
+                                {% if t.color == 'green' %}bg-green-50 text-green-700 border-green-200
+                                {% elif t.color == 'red' %}bg-red-50 text-red-700 border-red-200
+                                {% elif t.color == 'amber' %}bg-amber-50 text-amber-700 border-amber-200
+                                {% elif t.color == 'blue' %}bg-blue-50 text-blue-700 border-blue-200
+                                {% else %}bg-stone-50 text-stone-600 border-stone-200{% endif %}">{{ t.label }}</span>
+                            {% if can_edit and t.status != 'uploading' and t.status != 'deleting' %}
+                                <button type="button"
+                                        hx-post="{% url 'youtube_followups:caption_delete' workspace_id=workspace_id post_id=post.id account_id=pp.social_account_id track_id=t.id %}"
+                                        hx-params="none"
+                                        hx-confirm="Remove the {{ t.language_name }} caption track?{% if t.youtube_caption_id %} It will also be deleted on YouTube.{% endif %}"
+                                        hx-target="#ytcp-panel-{{ pp.id }}"
+                                        hx-swap="outerHTML"
+                                        class="shrink-0 text-[11px] font-medium text-stone-400 hover:text-red-600 cursor-pointer">Remove</button>
+                            {% endif %}
+                        </div>
+                        {% if t.error %}
+                            <p class="mt-1 text-[11px] {% if t.status == 'failed' %}text-red-600{% else %}text-amber-700{% endif %}">{{ t.error }}</p>
+                        {% endif %}
+                    </li>
+                {% endfor %}
+            </ul>
+        {% endif %}
+        {% if can_edit %}
+            <div class="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <select name="caption_language" form="ytcp-detached" data-ytcp-upload aria-label="Caption language"
+                        class="bb-select w-full text-sm px-3 py-2 rounded-lg border border-stone-200 bg-white outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 transition-all">
+                    {% for code, label in languages %}
+                        <option value="{{ code }}" {% if code == 'en' %}selected{% endif %}>{{ label }} ({{ code }})</option>
+                    {% endfor %}
+                </select>
+                <input type="text" name="caption_name" form="ytcp-detached" data-ytcp-upload maxlength="150"
+                       placeholder="Track name (optional)" aria-label="Caption track name"
+                       class="w-full text-sm px-3 py-2 rounded-lg border border-stone-200 bg-white outline-none focus:border-orange-500 focus:ring-2 focus:ring-orange-100 transition-all">
+                <input type="file" name="caption_file" form="ytcp-detached" data-ytcp-upload accept=".srt,.vtt" aria-label="Caption file"
+                       class="w-full text-xs text-stone-500 file:mr-2 file:px-3 file:py-1.5 file:rounded-lg file:border-0 file:bg-stone-100 file:text-stone-700">
+            </div>
+            <div class="mt-2 flex items-center gap-3">
+                <button type="button"
+                        hx-post="{% url 'youtube_followups:caption_upload' workspace_id=workspace_id post_id=post.id account_id=pp.social_account_id %}"
+                        hx-encoding="multipart/form-data"
+                        hx-include="#ytcp-panel-{{ pp.id }} [data-ytcp-upload]"
+                        hx-params="caption_language,caption_name,caption_file"
+                        hx-target="#ytcp-panel-{{ pp.id }}"
+                        hx-swap="outerHTML"
+                        hx-disabled-elt="this"
+                        class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-stone-800 text-white hover:bg-stone-700 cursor-pointer">Upload caption</button>
+                <span class="text-[11px] text-stone-400">.srt or .vtt, UTF-8. The same language and name replaces the file.</span>
+            </div>
+        {% endif %}
+    </div>
+
+    {# ---------------- Playlists ---------------- #}
+    <div>
+        <div class="flex items-center gap-2 mb-1">
+            <label class="block text-[11px] font-semibold text-stone-400 uppercase tracking-wider">Playlists</label>
+            <button type="button"
+                    hx-get="{{ panel_url }}?refresh_playlists=1"
+                    hx-params="none"
+                    hx-target="#ytcp-panel-{{ pp.id }}"
+                    hx-swap="outerHTML"
+                    title="Reload the channel's playlists from YouTube"
+                    class="text-[11px] font-medium text-stone-400 hover:text-orange-600 cursor-pointer">Refresh</button>
+        </div>
+        {% if playlists_error %}
+            <p class="text-[11px] text-amber-700 mb-1">{{ playlists_error }}</p>
+        {% endif %}
+        {% if playlist_rows %}
+            <div class="max-h-56 overflow-y-auto border border-stone-200 rounded-lg divide-y divide-stone-100">
+                {% for p in playlist_rows %}
+                    <label class="flex items-start gap-2 px-3 py-2 {% if can_edit %}cursor-pointer{% endif %}">
+                        <input type="checkbox" name="playlist_ids" value="{{ p.id }}" form="ytcp-detached" data-ytcp-playlists
+                               {% if p.selected %}checked{% endif %} {% if not can_edit %}disabled{% endif %}
+                               class="w-4 h-4 mt-0.5 rounded border-stone-300 text-orange-500 focus:ring-orange-200">
+                        <span class="flex-1 min-w-0">
+                            <span class="block text-sm text-stone-700 truncate">{{ p.title }}</span>
+                            <span class="block text-[11px] text-stone-400">
+                                {% if p.privacy_status %}{{ p.privacy_status|capfirst }}{% endif %}{% if p.item_count is not None %} · {{ p.item_count }} video{{ p.item_count|pluralize }}{% endif %}
+                            </span>
+                            {% if p.selected and p.selected.error %}
+                                <span class="block text-[11px] {% if p.selected.status == 'failed' %}text-red-600{% else %}text-amber-700{% endif %}">{{ p.selected.error }}</span>
+                            {% endif %}
+                        </span>
+                        {% if p.selected %}
+                            <span class="shrink-0 px-2 py-0.5 rounded-full border text-[11px] font-medium
+                                {% if p.selected.color == 'green' %}bg-green-50 text-green-700 border-green-200
+                                {% elif p.selected.color == 'red' %}bg-red-50 text-red-700 border-red-200
+                                {% elif p.selected.color == 'amber' %}bg-amber-50 text-amber-700 border-amber-200
+                                {% elif p.selected.color == 'blue' %}bg-blue-50 text-blue-700 border-blue-200
+                                {% else %}bg-stone-50 text-stone-600 border-stone-200{% endif %}">{{ p.selected.label }}</span>
+                        {% endif %}
+                    </label>
+                {% endfor %}
+            </div>
+            {% if can_edit %}
+                <div class="mt-2 flex items-center gap-3">
+                    <button type="button"
+                            hx-post="{% url 'youtube_followups:playlists_set' workspace_id=workspace_id post_id=post.id account_id=pp.social_account_id %}"
+                            hx-include="#ytcp-panel-{{ pp.id }} [data-ytcp-playlists]"
+                            hx-params="playlist_ids"
+                            hx-target="#ytcp-panel-{{ pp.id }}"
+                            hx-swap="outerHTML"
+                            hx-disabled-elt="this"
+                            class="text-xs font-semibold px-3 py-1.5 rounded-lg bg-stone-800 text-white hover:bg-stone-700 cursor-pointer">Save playlists</button>
+                    <span class="text-[11px] text-stone-400">Unticking doesn't remove a video already added; do that in YouTube Studio.</span>
+                </div>
+            {% endif %}
+        {% elif not playlists_error %}
+            <p class="text-[11px] text-stone-400">This channel has no playlists.</p>
+        {% endif %}
+    </div>
+</div>
+{% endif %}

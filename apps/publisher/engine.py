@@ -53,7 +53,7 @@ from providers import VIDEO_POST_TYPES, get_provider
 from providers.exceptions import ProviderError, PublishError, RateLimitError
 from providers.types import PostType, PublishContent, PublishState
 
-from . import youtube_publish_at, youtube_video
+from . import youtube_followups, youtube_publish_at, youtube_video
 from .models import PublishLog, RateLimitState
 
 logger = logging.getLogger(__name__)
@@ -686,6 +686,9 @@ class PublishEngine:
                     # NOT fall through to the `except` below (which would schedule a
                     # retry and double-post). The PlatformPost + published_at are kept.
                     self._drop_queue_entry(platform_post)
+                    # YouTube captions and playlists need the video id; queue
+                    # them now. Never raises, for the same reason as above.
+                    youtube_followups.request_followups(platform_post)
 
                 # One writer for the log and the rate-limit state, whichever path
                 # we took — duplicating this block is how the async copy drifted
@@ -789,6 +792,8 @@ class PublishEngine:
         if result.get("youtube_thumbnail"):
             youtube_video.after_upload(platform_post, result["youtube_thumbnail"])
         logger.info("Uploaded PlatformPost %s to YouTube as %s, public at %s", platform_post.id, video_id, publish_at)
+        # Captions and playlists go on while the video is still private.
+        youtube_followups.request_followups(platform_post)
         try:
             PublishLog.objects.create(
                 platform_post=platform_post,

@@ -1,6 +1,7 @@
 """File validation for media library uploads."""
 
 import contextlib
+import re
 from pathlib import Path
 
 from django.conf import settings
@@ -267,3 +268,88 @@ def get_accepted_file_types(*kinds):
     if not kinds:
         return ",".join(sorted(ALL_ALLOWED_MIMES))
     return ",".join(sorted(mime for kind in kinds for mime in ALLOWED_MIME_TYPES[kind]))
+
+
+# ---------------------------------------------------------------------------
+# Caption files (YouTube subtitles) — DROIX
+#
+# Deliberately NOT part of ALLOWED_MIME_TYPES / ALLOWED_EXTENSIONS: a caption is
+# only ever accepted by the YouTube caption endpoints, which store it outside
+# the media library (apps.publisher.models.YouTubeCaptionTrack) under a private
+# prefix. The general media upload path keeps refusing .srt / .vtt.
+# ---------------------------------------------------------------------------
+
+CAPTION_EXTENSIONS = ("srt", "vtt")
+
+# YouTube takes caption files up to 100 MB; a real subtitle file is a few
+# hundred KB. The default leaves plenty of room without letting the endpoint
+# become general storage.
+MAX_CAPTION_FILE_SIZE = getattr(settings, "YOUTUBE_CAPTION_MAX_FILE_SIZE", 10 * 1024 * 1024)
+
+# SRT "00:00:01,000 --> 00:00:02,500"; VTT "00:01.000 --> 00:02.500" (hours
+# optional in VTT).
+_CAPTION_TIMING_RE = re.compile(r"(?:\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{2}[,.]\d{1,3}")
+# Caption markup is <b>, <i>, <u>, <font>, <c>, <v>, <ruby>, <lang>. Anything
+# that would make the file work as a page is refused, so it can never be an
+# HTML polyglot whatever later serves it.
+_CAPTION_DANGEROUS_RE = re.compile(
+    r"<\s*(?:script|!doctype|html|head|body|iframe|object|embed|svg|style|meta|link|form|img|base)\b|javascript\s*:",
+    re.IGNORECASE,
+)
+
+
+def caption_extension(filename) -> str:
+    """``"srt"`` / ``"vtt"`` from the file name, or ``""`` for anything else."""
+    suffix = Path(str(filename or "")).suffix.lower().lstrip(".")
+    return suffix if suffix in CAPTION_EXTENSIONS else ""
+
+
+def validate_caption_file(uploaded_file):
+    """Validate a subtitle upload. Returns ``(content_bytes, errors)``.
+
+    Accepts only UTF-8 SubRip (.srt) or WebVTT (.vtt) text that contains at
+    least one cue timing, up to ``MAX_CAPTION_FILE_SIZE``. Text files have no
+    magic bytes, so the checks are on the content: no NUL bytes, decodes as
+    UTF-8, a ``WEBVTT`` header for .vtt, a cue timing line, and none of the
+    markup that would let the file act as an HTML page.
+    """
+    errors: list[str] = []
+    name = getattr(uploaded_file, "name", "") or ""
+    extension = caption_extension(name)
+    if not extension:
+        return b"", ["Caption files must be .srt or .vtt."]
+
+    size = getattr(uploaded_file, "size", None)
+    if size is not None and size > MAX_CAPTION_FILE_SIZE:
+        return b"", [f"Caption file too large. Maximum size is {MAX_CAPTION_FILE_SIZE / (1024 * 1024):.0f}MB."]
+
+    try:
+        if hasattr(uploaded_file, "seek"):
+            uploaded_file.seek(0)
+        content = uploaded_file.read(MAX_CAPTION_FILE_SIZE + 1)
+    except (OSError, ValueError):
+        return b"", ["The caption file could not be read."]
+    finally:
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            uploaded_file.seek(0)
+
+    if isinstance(content, str):
+        content = content.encode("utf-8")
+    if len(content) > MAX_CAPTION_FILE_SIZE:
+        return b"", [f"Caption file too large. Maximum size is {MAX_CAPTION_FILE_SIZE / (1024 * 1024):.0f}MB."]
+    if not content.strip():
+        return b"", ["The caption file is empty."]
+    if b"\x00" in content:
+        return b"", ["Caption files must be UTF-8 text (this one looks binary or UTF-16)."]
+    try:
+        text = content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return b"", ["Caption files must be UTF-8 text. Re-save the file as UTF-8 and upload it again."]
+
+    if extension == "vtt" and not text.lstrip().startswith("WEBVTT"):
+        errors.append("A .vtt file must start with WEBVTT.")
+    if not _CAPTION_TIMING_RE.search(text):
+        errors.append("No caption timings found (expected lines like 00:00:01,000 --> 00:00:02,000).")
+    if _CAPTION_DANGEROUS_RE.search(text):
+        errors.append("The caption file contains HTML that captions don't allow.")
+    return content, errors
