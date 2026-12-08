@@ -44,6 +44,7 @@ from apps.api.schemas import (
     YouTubeSyncResult,
 )
 from apps.composer.models import Post
+from apps.composer.post_settings import INSTAGRAM_PLATFORMS, PostSettingsError, updated_post_settings
 from apps.composer.services import (
     create_post,
     media_change_blocker,
@@ -202,6 +203,15 @@ def create(request, payload: CreatePostRequest):
                 workspace=request.api_key.workspace,
             )
         except YouTubeSettingsError as exc:
+            raise HttpError(422, str(exc)) from exc
+
+    # post_type / cover_frame_ms (DROIX): validated against the account, then
+    # merged into the same platform_extra as the YouTube settings.
+    post_settings = payload.post_settings_data()
+    if post_settings:
+        try:
+            platform_extra = updated_post_settings(social_account, platform_extra, post_settings)
+        except PostSettingsError as exc:
             raise HttpError(422, str(exc)) from exc
 
     # ---- Atomic claim-first idempotency. Three early-out branches
@@ -390,8 +400,31 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             except YouTubeSettingsError as exc:
                 raise HttpError(422, str(exc)) from exc
 
+    # post_type / cover_frame_ms (DROIX): applied on top of each child's
+    # extra (and of its new YouTube settings, if any), so no other key is lost.
+    # post_type goes to every child; cover_frame_ms to the Instagram ones.
+    new_extras: dict = dict(youtube_extras)
+    post_settings = payload.post_settings_data()
+    if post_settings:
+        children = list(post.platform_posts.all())
+        if "cover_frame_ms" in post_settings and not any(
+            pp.social_account.platform in INSTAGRAM_PLATFORMS for pp in children
+        ):
+            raise HttpError(422, "cover_frame_ms was sent, but this post has no Instagram account.")
+        for pp in children:
+            data = dict(post_settings)
+            if pp.social_account.platform not in INSTAGRAM_PLATFORMS:
+                data.pop("cover_frame_ms", None)
+            if not data:
+                continue
+            base = new_extras[pp.id][1] if pp.id in new_extras else pp.platform_extra
+            try:
+                new_extras[pp.id] = (pp, updated_post_settings(pp.social_account, base, data))
+            except PostSettingsError as exc:
+                raise HttpError(422, str(exc)) from exc
+
     with transaction.atomic():
-        for pp, extra in youtube_extras.values():
+        for pp, extra in new_extras.values():
             pp.platform_extra = extra
             pp.save(update_fields=["platform_extra", "updated_at"])
         update_fields: list[str] = []

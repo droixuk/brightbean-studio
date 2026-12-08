@@ -19,6 +19,7 @@ from ninja import Field, Schema
 from pydantic import ConfigDict, field_serializer
 
 from providers import is_video_only, requires_media
+from providers.types import PostType
 
 if TYPE_CHECKING:
     from apps.analytics.derive import DerivedMetric
@@ -240,6 +241,19 @@ class PlatformOverride(Schema):
     first_comment: str | None = Field(None, max_length=10_000)
 
 
+_POST_TYPE_DESCRIPTION = (
+    "How the account publishes the post, when not left to the media: a post type the account's platform "
+    "supports, e.g. ``reel`` to publish a Facebook Page video as a Reel (3-90 s) instead of a regular video, "
+    "or ``story`` for an Instagram story. Values: " + ", ".join(post_type.value for post_type in PostType) + "; "
+    "anything the platform doesn't support is refused with 422. At publish time it is ignored when the media "
+    "can't take it (a Reel needs exactly one video), and the media decides."
+)
+_COVER_FRAME_MS_DESCRIPTION = (
+    "Instagram accounts only (422 otherwise): the frame shown as the Reel's cover, in milliseconds from the "
+    "start of the video (Instagram's ``thumb_offset``). Unset, Instagram uses the first frame."
+)
+
+
 class CreatePostRequest(Schema):
     """Create a draft or directly schedule a post against one account.
 
@@ -316,6 +330,14 @@ class CreatePostRequest(Schema):
         None,
         description="YouTube settings; only for a YouTube ``social_account_id``.",
     )
+    post_type: str | None = Field(None, description=_POST_TYPE_DESCRIPTION)
+    cover_frame_ms: int | None = Field(None, ge=0, strict=True, description=_COVER_FRAME_MS_DESCRIPTION)
+
+    def post_settings_data(self) -> dict:
+        """``post_type`` / ``cover_frame_ms`` when given; on create ``null`` means not set."""
+        from apps.composer.post_settings import API_FIELDS
+
+        return {name: getattr(self, name) for name in API_FIELDS if getattr(self, name) is not None}
 
 
 class UpdatePostRequest(Schema):
@@ -343,6 +365,28 @@ class UpdatePostRequest(Schema):
             "For a published post use POST /posts/{id}/youtube/sync instead."
         ),
     )
+    post_type: str | None = Field(
+        None,
+        description=(
+            _POST_TYPE_DESCRIPTION + " Applies to every account of the post (an API post has one), and each "
+            "must support it. Omit to leave it as it is; null removes it."
+        ),
+    )
+    cover_frame_ms: int | None = Field(
+        None,
+        ge=0,
+        strict=True,
+        description=(
+            _COVER_FRAME_MS_DESCRIPTION + " Applies to the post's Instagram accounts; 422 when it has none. "
+            "Omit to leave it as it is; null removes it (first frame)."
+        ),
+    )
+
+    def post_settings_data(self) -> dict:
+        """``post_type`` / ``cover_frame_ms`` the caller sent, explicit nulls included (null unsets)."""
+        from apps.composer.post_settings import API_FIELDS
+
+        return {name: getattr(self, name) for name in API_FIELDS if name in self.model_fields_set}
 
 
 class ScheduleRequest(Schema):
@@ -538,6 +582,13 @@ class PlatformPostSummary(Schema):
     platform_post_id: str = ""
     publish_error: str = ""
     permalink: str = Field("", description="The published post's public URL, when the platform gave one.")
+    post_type: str | None = Field(
+        None,
+        description="The post type this account was told to publish as (e.g. ``reel``); null lets the media decide.",
+    )
+    cover_frame_ms: int | None = Field(
+        None, description="Instagram only: the Reel cover frame in ms from the start; null is the first frame."
+    )
     youtube: YouTubeVideoInfo | None = Field(None, description="YouTube accounts only: settings and video state.")
 
     @field_serializer("scheduled_at", "published_at")
@@ -546,7 +597,10 @@ class PlatformPostSummary(Schema):
 
     @classmethod
     def from_platform_post(cls, pp: PlatformPost) -> PlatformPostSummary:
+        from apps.composer.post_settings import api_post_settings
+
         return cls(
+            **api_post_settings(pp.social_account.platform, pp.platform_extra),
             id=pp.id,
             social_account_id=pp.social_account_id,
             platform=pp.social_account.platform,

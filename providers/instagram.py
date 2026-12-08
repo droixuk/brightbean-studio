@@ -97,6 +97,23 @@ CONTAINER_POLL_INTERVAL = 2  # seconds
 CONTAINER_POLL_TIMEOUT = 120  # seconds
 
 
+def reel_thumb_offset(extra: dict) -> int | None:
+    """The Reel cover frame (``thumb_offset``, ms into the video) from ``extra``, or None.
+
+    Set through the API as ``cover_frame_ms`` and stored in ``platform_extra``;
+    unset or unusable means Instagram's default, the first frame. Shared with
+    ``InstagramLoginProvider``, whose REELS container takes the same field.
+    """
+    value = extra.get("thumb_offset")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        offset = int(value)
+    except (TypeError, ValueError):
+        return None
+    return offset if offset >= 0 else None
+
+
 class InstagramProvider(SocialProvider):
     """Instagram Graph API provider (via Facebook Graph API v25.0)."""
 
@@ -365,6 +382,10 @@ class InstagramProvider(SocialProvider):
             # single item.
             payload["media_type"] = "REELS"
             payload["video_url"] = url
+            # The cover frame; Instagram uses the first frame when it's absent.
+            thumb_offset = reel_thumb_offset(content.extra)
+            if thumb_offset is not None:
+                payload["thumb_offset"] = thumb_offset
         else:
             payload["image_url"] = url
 

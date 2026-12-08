@@ -27,6 +27,9 @@ from apps.api.limits import check_platform_quota
 from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
 from apps.composer.models import PlatformPost, Post
+from apps.composer.post_settings import API_FIELDS as POST_SETTINGS_FIELDS
+from apps.composer.post_settings import PostSettingsError, updated_post_settings
+from apps.composer.post_settings import json_schema_properties as post_settings_json_schema
 from apps.composer.services import create_post, transition_platform_post
 from apps.composer.youtube_settings import YouTubeSettingsError, title_description_errors, updated_settings
 from apps.composer.youtube_settings import json_schema as youtube_settings_json_schema
@@ -186,6 +189,21 @@ def _youtube_extra_for_new_post(args: dict, sa: SocialAccount, workspace) -> dic
         raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
 
 
+def _platform_extra_for_new_post(args: dict, sa: SocialAccount, workspace) -> dict | None:
+    """The new row's ``platform_extra``: ``youtube`` plus ``post_type`` / ``cover_frame_ms`` (REST parity).
+
+    As on REST create, a null ``post_type`` / ``cover_frame_ms`` means "not set".
+    """
+    platform_extra = _youtube_extra_for_new_post(args, sa, workspace)
+    data = {name: args[name] for name in POST_SETTINGS_FIELDS if args.get(name) is not None}
+    if not data:
+        return platform_extra
+    try:
+        return updated_post_settings(sa, platform_extra, data)
+    except PostSettingsError as exc:
+        raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+
+
 def _parse_iso_datetime(value: Any, field_name: str) -> datetime:
     if not isinstance(value, str):
         raise JsonRpcError(INVALID_PARAMS, f"{field_name} must be a string")
@@ -249,7 +267,7 @@ def _create_draft(args: dict, context: dict[str, Any]) -> dict:
     proposed_publish_at = None
     if args.get("proposed_publish_at") is not None:
         proposed_publish_at = _parse_iso_datetime(args["proposed_publish_at"], "proposed_publish_at")
-    platform_extra = _youtube_extra_for_new_post(args, sa, api_key.workspace)
+    platform_extra = _platform_extra_for_new_post(args, sa, api_key.workspace)
     try:
         post = create_post(
             workspace=api_key.workspace,
@@ -313,6 +331,7 @@ register_tool(
                     ),
                 },
                 "youtube": youtube_settings_json_schema(),
+                **post_settings_json_schema(),
             },
             "required": ["social_account_id", "caption"],
             "additionalProperties": False,
@@ -353,7 +372,7 @@ def _schedule_post(args: dict, context: dict[str, Any]) -> dict:
             INVALID_PARAMS,
             f"Per-platform daily quota reached for {sa.platform}: {exc.message}",
         ) from exc
-    platform_extra = _youtube_extra_for_new_post(args, sa, api_key.workspace)
+    platform_extra = _platform_extra_for_new_post(args, sa, api_key.workspace)
     try:
         post = create_post(
             workspace=api_key.workspace,
@@ -406,6 +425,7 @@ register_tool(
                     "default": [],
                 },
                 "youtube": youtube_settings_json_schema(),
+                **post_settings_json_schema(),
             },
             "required": ["social_account_id", "caption", "scheduled_at"],
             "additionalProperties": False,

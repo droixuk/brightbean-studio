@@ -1070,6 +1070,60 @@ def test_a_single_video_is_published_as_a_reel(make_provider, create_url, post_t
 
 
 @pytest.mark.parametrize(("make_provider", "create_url"), IG_PUBLISHERS)
+@pytest.mark.parametrize("stored", [1500, 0, "1500"])
+def test_a_reel_carries_the_cover_frame_as_thumb_offset(make_provider, create_url, stored):
+    """``cover_frame_ms`` from the API is stored as ``thumb_offset`` in
+    platform_extra and has to reach the REELS container, or Instagram shows
+    frame 0 as the cover. 0 is a real choice, not "unset".
+    """
+    provider = make_provider()
+
+    _publish(
+        provider,
+        media_urls=[VIDEO_URL],
+        post_type=PostType.REEL,
+        extra={"ig_user_id": "ig-1", "thumb_offset": stored},
+    )
+
+    create = provider._request.call_args_list[0]
+    assert create.args[:2] == ("POST", create_url)
+    assert create.kwargs["json"] == {
+        "media_type": "REELS",
+        "video_url": VIDEO_URL,
+        "thumb_offset": int(stored),
+    }
+
+
+@pytest.mark.parametrize(("make_provider", "create_url"), IG_PUBLISHERS)
+@pytest.mark.parametrize("stored", [None, -1, "soon", True])
+def test_a_reel_without_a_usable_cover_frame_sends_no_thumb_offset(make_provider, create_url, stored):
+    provider = make_provider()
+    extra = {"ig_user_id": "ig-1"}
+    if stored is not None:
+        extra["thumb_offset"] = stored
+
+    _publish(provider, media_urls=[VIDEO_URL], post_type=PostType.REEL, extra=extra)
+
+    assert provider._request.call_args_list[0].kwargs["json"] == {"media_type": "REELS", "video_url": VIDEO_URL}
+
+
+@pytest.mark.parametrize(("make_provider", "create_url"), IG_PUBLISHERS)
+def test_thumb_offset_is_only_sent_with_a_reel(make_provider, create_url):
+    """The field belongs to the REELS container; an image or a story leaves it out."""
+    provider = make_provider()
+    _publish(
+        provider, media_urls=[IMAGE_URL], post_type=PostType.IMAGE, extra={"ig_user_id": "ig-1", "thumb_offset": 900}
+    )
+    assert provider._request.call_args_list[0].kwargs["json"] == {"image_url": IMAGE_URL}
+
+    provider = make_provider()
+    _publish(
+        provider, media_urls=[VIDEO_URL], post_type=PostType.STORY, extra={"ig_user_id": "ig-1", "thumb_offset": 900}
+    )
+    assert provider._request.call_args_list[0].kwargs["json"] == {"media_type": "STORIES", "video_url": VIDEO_URL}
+
+
+@pytest.mark.parametrize(("make_provider", "create_url"), IG_PUBLISHERS)
 def test_a_single_image_is_still_published_as_an_image(make_provider, create_url):
     provider = make_provider()
 

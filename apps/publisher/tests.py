@@ -225,6 +225,53 @@ class DispatchExtraInjectionTest(SimpleTestCase):
         _access_token, content = mock_provider.publish_post.call_args.args
         self.assertNotIn("author", content.extra)
 
+    # Same pre-flight patch as the ig_user_id test: the mocked post has no media.
+    @patch("apps.publisher.engine.publish_blocker", return_value="")
+    @patch("apps.publisher.engine.get_provider")
+    @patch("apps.publisher.engine._resolve_publish_credentials", return_value={})
+    def test_the_api_cover_frame_reaches_the_instagram_provider(self, _mock_creds, mock_get_provider, _mock_blocker):
+        """``cover_frame_ms`` is stored as platform_extra["thumb_offset"]; the
+        provider reads it from ``content.extra``, so the merge must keep it."""
+        for platform in ("instagram", "instagram_login"):
+            with self.subTest(platform=platform):
+                engine, platform_post, mock_provider = _build_dispatch_mocks(
+                    platform=platform,
+                    account_platform_id="17841400000000000",
+                    platform_extra={"thumb_offset": 1500},
+                )
+                mock_get_provider.return_value = mock_provider
+
+                engine._dispatch_to_provider(platform_post)
+
+                _access_token, content = mock_provider.publish_post.call_args.args
+                self.assertEqual(content.extra.get("thumb_offset"), 1500)
+
+    @patch("apps.publisher.engine.get_provider")
+    @patch("apps.publisher.engine._resolve_publish_credentials", return_value={})
+    def test_a_facebook_video_with_the_reel_post_type_publishes_as_a_reel(self, _mock_creds, mock_get_provider):
+        """The API's ``post_type: "reel"`` on a lone Facebook video: without it
+        the same post goes out as a regular Page video."""
+        for platform_extra, expected in (({"post_type": "reel"}, PostType.REEL), ({}, PostType.VIDEO)):
+            with self.subTest(platform_extra=platform_extra):
+                engine, platform_post, mock_provider = _build_dispatch_mocks(
+                    platform="facebook",
+                    account_platform_id="page-1",
+                    platform_extra=platform_extra,
+                )
+                video = MagicMock()
+                video.media_type = "video"
+                video.file.url = "https://cdn.example/short.mp4"
+                video.duration = 30
+                platform_post.effective_media_assets.return_value = [video]
+                mock_provider.needs_local_media = False
+                mock_get_provider.return_value = mock_provider
+
+                engine._dispatch_to_provider(platform_post)
+
+                _access_token, content = mock_provider.publish_post.call_args.args
+                self.assertEqual(content.post_type, expected)
+                self.assertEqual(content.media_urls, ["https://cdn.example/short.mp4"])
+
 
 class ResolvePostTypeFacebookReelTest(SimpleTestCase):
     """The hop that turns a composer choice into a typed PostType.

@@ -20,6 +20,7 @@ from urllib.parse import urlencode
 
 from .base import SocialProvider
 from .exceptions import APIError, OAuthError, ProviderError, PublishError
+from .instagram import reel_thumb_offset
 from .meta_comments import (
     fetch_instagram_comments,
     find_own_instagram_comment,
@@ -342,6 +343,10 @@ class InstagramLoginProvider(SocialProvider):
             # single item.
             payload["media_type"] = "REELS"
             payload["video_url"] = url
+            # The cover frame; Instagram uses the first frame when it's absent.
+            thumb_offset = reel_thumb_offset(content.extra)
+            if thumb_offset is not None:
+                payload["thumb_offset"] = thumb_offset
         else:
             payload["image_url"] = url
 
