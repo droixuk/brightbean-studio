@@ -776,6 +776,34 @@ Things to know:
 - Subreddits have their own rules on self-promotion and automated posting, and their moderators can remove posts and ban accounts. Reddit also throttles how often a new or low-karma account may post and comment; Brightbean waits and retries when it does
 - Disconnecting the last subreddit that uses a Reddit login deletes the connection at Composio. To withdraw access on Reddit's side as well, remove Composio under Reddit **Settings → Apps**
 
+## Reputation: Brand Mentions on Reddit
+
+The **Reputation** page (in the sidebar, under Analytics) lists what people on Reddit say about a workspace's brands outside its own accounts: the thing you would otherwise do by searching Reddit for your name and sorting by new.
+
+It needs a Reddit account connected to the workspace (see [Reddit](#reddit)); mentions are read through it. Then, under **Reputation → Settings**, a workspace owner lists:
+
+- **Brand names and keywords**: matched as whole words, in any case.
+- **Website domains**: finds posts that link to the site and text that names it.
+- **Subreddits to read comments in**: see the limit below.
+- **Your own Reddit accounts**: what they write is not a mention.
+
+A background job then checks on the schedule the workspace picks (every 6 hours by default) and stores each mention once. Owners and managers get one in-app notification per discussion per check; **Mute thread** stops the notifications for a discussion that has been heard enough, while its mentions keep being collected. Each mention can be marked reviewed or dismissed, and opens on Reddit to be answered there.
+
+**What it can and cannot find.** Reddit's API searches posts, not comments. So:
+
+| Found | How |
+|-------|-----|
+| Posts anywhere on Reddit that name a term (also inside a post's images) | Reddit's search |
+| Posts anywhere that link to a watched domain | Reddit's domain listing |
+| Comments that name a term, in the subreddits you listed | Reading those subreddits' newest comments and matching them |
+| Comments under a post that mentions you, in any subreddit | Reading that post's comments for `REPUTATION_FOLLOW_THREAD_DAYS` (default 7) days; if the post's title names you, every reply is kept, otherwise only the replies that name you |
+
+Not found: a comment that names you under an unrelated post in a subreddit you did not list. The settings page suggests subreddits where mentions have turned up.
+
+**Cost.** A check is about four requests plus one per hundred new comments in the watched subreddits and one per discussion with new replies; every request counts against the Composio plan. At the default interval that is in the low thousands a month. Reddit lists at most about a thousand comments back, so very busy subreddits checked rarely will outrun it; the page says so when that happens.
+
+Mentions older than `REPUTATION_BACKLOG_DAYS` (default 30) are not collected, and the first check after a new term is added collects its backlog without notifying anyone.
+
 ## Inbox: Backfill Historical Messages
 
 See the [Supported Platforms](#supported-platforms) matrix above for per-platform inbox capabilities.

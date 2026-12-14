@@ -1189,3 +1189,242 @@ def test_requests_carry_the_key_in_composios_header(monkeypatch):
     assert seen["url"] == "https://backend.composio.dev/api/v3.1/connected_accounts/ca%2Fodd%20id"
     assert seen["headers"]["x-api-key"] == "ak_live"
     assert "access_token" not in seen  # never an Authorization header: Composio holds the Reddit tokens
+
+
+# ---------------------------------------------------------------------------
+# Reading Reddit at large (brand monitoring)
+# ---------------------------------------------------------------------------
+
+
+def _listing(*children):
+    return {"kind": "Listing", "data": {"children": list(children), "after": None}}
+
+
+def _post(name, title, *, subreddit="handhelds", author="alice", created=NOW, **extra):
+    return {
+        "kind": "t3",
+        "data": {
+            "name": name,
+            "title": title,
+            "subreddit": subreddit,
+            "author": author,
+            "selftext": "",
+            "is_self": True,
+            "permalink": f"/r/{subreddit}/comments/{name[3:]}/slug/",
+            "url": f"https://www.reddit.com/r/{subreddit}/comments/{name[3:]}/slug/",
+            "num_comments": 0,
+            "created_utc": created,
+            **extra,
+        },
+    }
+
+
+def _stream_comment(name, body, created, *, subreddit="handhelds", author="bob"):
+    return {
+        "kind": "t1",
+        "data": {
+            "name": name,
+            "body": body,
+            "author": author,
+            "subreddit": subreddit,
+            "link_id": "t3_post1",
+            "link_title": "A thread",
+            "permalink": f"/r/{subreddit}/comments/post1/a_thread/{name[3:]}/",
+            "created_utc": created,
+        },
+    }
+
+
+def test_search_posts_asks_for_newest_posts_everywhere(monkeypatch):
+    fake = FakeComposio(
+        reddit={
+            "GET /search": _listing(
+                _post("t3_a1", "Is Acme any good?", selftext="Thinking of buying.", num_comments=4),
+                _post("t3_a2", "My new handheld", is_self=False, url_overridden_by_dest="https://acme.example/p/1"),
+            )
+        }
+    )
+
+    posts = make(monkeypatch, fake).search_posts(TOKEN, '"acme" OR "acme.example"')
+
+    _key, query, _body = fake.proxied("GET /search")[0]
+    assert query["q"] == '"acme" OR "acme.example"'
+    assert (query["sort"], query["type"], query["limit"]) == ("new", "link", "100")
+    first, second = posts
+    assert (first.kind, first.id, first.thread_id) == ("post", "t3_a1", "t3_a1")
+    assert (first.title, first.body, first.num_comments) == ("Is Acme any good?", "Thinking of buying.", 4)
+    assert first.url == "https://www.reddit.com/r/handhelds/comments/a1/slug/"
+    assert first.link_url == ""
+    assert first.created_at == datetime.fromtimestamp(NOW, tz=UTC)
+    assert second.link_url == "https://acme.example/p/1"
+
+
+def test_domain_posts_reads_the_domain_listing(monkeypatch):
+    fake = FakeComposio(reddit={"GET /domain/acme.example/new": _listing(_post("t3_d1", "A link"))})
+
+    posts = make(monkeypatch, fake).domain_posts(TOKEN, "https://www.Acme.example/shop?x=1")
+
+    assert [post.id for post in posts] == ["t3_d1"]
+
+
+def test_domain_posts_refuses_what_is_not_a_domain(monkeypatch):
+    fake = FakeComposio()
+    with pytest.raises(APIError):
+        make(monkeypatch, fake).domain_posts(TOKEN, "../../api/v1/me")
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("acme.example", "acme.example"),
+        ("https://www.Acme.example/path?q=1", "acme.example"),
+        ("shop.acme.co.uk:443", "shop.acme.co.uk"),
+        ("acme", None),
+        ("acme .example", None),
+        ("../etc/passwd", None),
+        ("", None),
+    ],
+)
+def test_clean_domain_name(raw, expected):
+    assert reddit.clean_domain_name(raw) == expected
+
+
+def test_subreddit_comments_reads_pages_until_it_reaches_since(monkeypatch):
+    page_one = _listing(
+        _stream_comment("t1_c1", "newest", NOW),
+        _stream_comment("t1_c2", "newer", NOW - 100),
+    )
+    page_one["data"]["after"] = "t1_c2"
+    page_two = _listing(
+        _stream_comment("t1_c3", "inside the window", NOW - 200),
+        _stream_comment("t1_c4", "before the window", NOW - 5000),
+        _stream_comment("t1_c5", "long before", NOW - 9000),
+    )
+    page_two["data"]["after"] = "t1_c5"
+    fake = FakeComposio(reddit={"GET /r/handhelds+retro/comments": [(200, page_one), (200, page_two)]})
+
+    comments, complete = make(monkeypatch, fake).subreddit_comments(
+        TOKEN, ["r/handhelds", "retro", "handhelds", "not a name!"], since=datetime.fromtimestamp(NOW - 1000, tz=UTC)
+    )
+
+    assert [c.id for c in comments] == ["t1_c1", "t1_c2", "t1_c3"]
+    assert complete is True
+    calls = fake.proxied("GET /r/handhelds+retro/comments")
+    assert len(calls) == 2
+    assert "after" not in calls[0][1] and calls[1][1]["after"] == "t1_c2"
+    first = comments[0]
+    assert (first.kind, first.thread_id, first.thread_title, first.subreddit) == (
+        "comment",
+        "t3_post1",
+        "A thread",
+        "handhelds",
+    )
+    assert first.url == "https://www.reddit.com/r/handhelds/comments/post1/a_thread/c1/"
+
+
+def test_subreddit_comments_says_when_it_could_not_reach_since(monkeypatch):
+    page = _listing(_stream_comment("t1_c1", "busy", NOW))
+    page["data"]["after"] = "t1_c1"
+    fake = FakeComposio(reddit={"GET /r/handhelds/comments": (200, page)})
+
+    comments, complete = make(monkeypatch, fake).subreddit_comments(
+        TOKEN, ["handhelds"], since=datetime.fromtimestamp(NOW - 1000, tz=UTC), max_pages=3
+    )
+
+    assert len(comments) == 3
+    assert complete is False
+    assert len(fake.proxied("GET /r/handhelds/comments")) == 3
+
+
+def test_subreddit_comments_splits_a_list_too_busy_for_one_listing(monkeypatch):
+    since = NOW - 100_000
+    # A full first page that covers ten seconds: the window would need
+    # thousands of pages, and a listing only goes back ten.
+    busy = _listing(*[_stream_comment(f"t1_m{n}", "x", NOW - n / 10) for n in range(100)])
+    busy["data"]["after"] = "t1_m99"
+    quiet_ac = _listing(
+        _stream_comment("t1_a1", "from a", NOW - 50, subreddit="aaa"),
+        _stream_comment("t1_old", "too old", since - 5, subreddit="ccc"),
+    )
+    quiet_b = _listing(_stream_comment("t1_b1", "from b", NOW - 60, subreddit="bbb"))
+    fake = FakeComposio(
+        reddit={
+            "GET /r/aaa+bbb+ccc/comments": (200, busy),
+            "GET /r/aaa+ccc/comments": (200, quiet_ac),
+            "GET /r/bbb/comments": (200, quiet_b),
+        }
+    )
+
+    comments, complete = make(monkeypatch, fake).subreddit_comments(
+        TOKEN, ["aaa", "bbb", "ccc"], since=datetime.fromtimestamp(since, tz=UTC)
+    )
+
+    assert complete is True
+    assert sorted(c.id for c in comments) == ["t1_a1", "t1_b1"]
+    # One page of the combined listing was enough to see it would not fit.
+    assert [key for key, _query, _body in fake.proxied()] == [
+        "GET /r/aaa+bbb+ccc/comments",
+        "GET /r/aaa+ccc/comments",
+        "GET /r/bbb/comments",
+    ]
+
+
+def test_subreddit_comments_splits_after_a_misjudged_first_page(monkeypatch):
+    since = NOW - 3000
+    # The first page looks slow enough; the later ones never reach the window's start.
+    slow = _listing(_stream_comment("t1_s1", "x", NOW), _stream_comment("t1_s2", "x", NOW - 1000))
+    slow["data"]["after"] = "t1_s2"
+    stuck = _listing(_stream_comment("t1_s3", "x", NOW - 1001))
+    stuck["data"]["after"] = "t1_s3"
+    done = _listing(_stream_comment("t1_d1", "x", NOW - 10))
+    fake = FakeComposio(
+        reddit={
+            "GET /r/aaa+bbb/comments": [(200, slow), (200, stuck)],
+            "GET /r/aaa/comments": (200, done),
+            "GET /r/bbb/comments": (200, done),
+        }
+    )
+
+    comments, complete = make(monkeypatch, fake).subreddit_comments(
+        TOKEN, ["aaa", "bbb"], since=datetime.fromtimestamp(since, tz=UTC), max_pages=3
+    )
+
+    assert complete is True
+    assert [c.id for c in comments] == ["t1_d1", "t1_d1"]
+    assert len(fake.proxied("GET /r/aaa+bbb/comments")) == 3
+
+
+def test_subreddit_comments_without_subreddits_asks_nothing(monkeypatch):
+    fake = FakeComposio()
+    assert make(monkeypatch, fake).subreddit_comments(TOKEN, [], since=datetime.fromtimestamp(NOW, tz=UTC)) == (
+        [],
+        True,
+    )
+    assert fake.calls == []
+
+
+def test_post_comments_flattens_replies_and_skips_load_more_stubs(monkeypatch):
+    reply = _stream_comment("t1_r1", "a reply", NOW - 10)
+    reply["data"].pop("link_title")
+    top = _stream_comment("t1_t1", "top level", NOW - 20)
+    top["data"].pop("link_title")
+    top["data"]["replies"] = _listing(reply, {"kind": "more", "data": {"count": 12, "children": ["x"]}})
+    other = _stream_comment("t1_t2", "another", NOW - 30)
+    other["data"]["replies"] = ""
+    fake = FakeComposio(
+        reddit={"GET /comments/post1": (200, [_listing(_post("t3_post1", "Where to buy?")), _listing(top, other)])}
+    )
+
+    comments = make(monkeypatch, fake).post_comments(TOKEN, "t3_post1")
+
+    assert sorted(c.id for c in comments) == ["t1_r1", "t1_t1", "t1_t2"]
+    assert {c.thread_title for c in comments} == {"Where to buy?", "A thread"}
+    assert all(c.thread_id == "t3_post1" for c in comments)
+
+
+def test_post_comments_refuses_a_malformed_id(monkeypatch):
+    fake = FakeComposio()
+    with pytest.raises(APIError):
+        make(monkeypatch, fake).post_comments(TOKEN, "t3_../../x")
+    assert fake.calls == []

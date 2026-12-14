@@ -1,0 +1,222 @@
+{% extends "base.html" %}
+{% load humanize reputation_tags %}
+
+{% block title %}Reputation - {{ workspace.name }} - Brightbean{% endblock %}
+
+{% block extra_head %}
+<style>
+    .reputation-mark { background: #fef3c7; color: inherit; border-radius: 3px; padding: 0 2px; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl">
+
+    {# Page header #}
+    <div class="flex flex-wrap items-start justify-between gap-3 mb-5">
+        <div>
+            <h2 class="text-xl font-semibold text-stone-900 tracking-tight">Reputation</h2>
+            <p class="text-sm text-stone-500 mt-1">
+                What people on Reddit say about {% if terms %}{% for term in terms %}<span class="font-medium text-stone-700">{{ term }}</span>{% if not forloop.last %}, {% endif %}{% endfor %}{% else %}your brands{% endif %}.
+            </p>
+            {% if monitor.has_terms %}
+            <p class="text-xs text-stone-400 mt-1">
+                {% if not monitor.is_enabled %}
+                    Monitoring is switched off.
+                {% elif monitor.check_started_at or monitor.check_requested_at %}
+                    Checking now…
+                {% elif monitor.last_checked_at %}
+                    Checked {{ monitor.last_checked_at|naturaltime }}{% if monitor.next_check_at %} · next check {{ monitor.next_check_at|naturaltime }}{% endif %}
+                {% else %}
+                    Not checked yet.
+                {% endif %}
+            </p>
+            {% endif %}
+        </div>
+        <div class="flex items-center gap-2">
+            {% if can_triage and monitor.has_terms and has_reddit_account %}
+            <form method="post" action="{% url 'reputation:check_now' workspace_id=workspace.id %}">
+                {% csrf_token %}
+                <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                <button type="submit" class="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:border-stone-300 hover:bg-stone-50 transition-all duration-150 cursor-pointer">
+                    Check now
+                </button>
+            </form>
+            {% endif %}
+            {% if can_configure %}
+            <a href="{% url 'reputation:settings' workspace_id=workspace.id %}" class="inline-flex items-center gap-1.5 px-4 py-2 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:border-stone-300 hover:bg-stone-50 transition-all duration-150">
+                Settings
+            </a>
+            {% endif %}
+        </div>
+    </div>
+
+    {# Things that stop the page from working #}
+    {% if not monitor.has_terms %}
+    <div class="bg-white border border-stone-200 rounded-xl p-8 text-center">
+        <p class="text-[15px] font-semibold text-stone-900">Tell Brightbean what to look for</p>
+        <p class="text-sm text-stone-500 mt-1 max-w-md mx-auto">Add your brand names and website domains, and the subreddits where your customers talk. New posts and comments that mention them will be listed here.</p>
+        {% if can_configure %}
+        <a href="{% url 'reputation:settings' workspace_id=workspace.id %}" class="inline-flex mt-4 px-5 py-2 text-[13px] font-semibold text-white bg-stone-900 rounded-full hover:bg-stone-800">Add brand terms</a>
+        {% else %}
+        <p class="text-xs text-stone-400 mt-3">Ask a workspace owner to set this up.</p>
+        {% endif %}
+    </div>
+    {% else %}
+
+    {% if not has_reddit_account %}
+    <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 mb-4 text-sm">
+        No Reddit account is connected to this workspace, so nothing can be checked. Mentions are read through a connected Reddit account.
+    </div>
+    {% elif monitor.last_error %}
+    <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 mb-4 text-sm">
+        The last check did not finish: {{ monitor.last_error }}
+    </div>
+    {% elif monitor.last_stats.comments_complete is False %}
+    <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 mb-4 text-sm">
+        The watched subreddits had more new comments than one check can read, so the oldest ones were skipped. Check more often, or watch fewer busy subreddits.
+    </div>
+    {% endif %}
+
+    {# Status tabs #}
+    <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+        <div class="flex items-center gap-1">
+            {% for value, label, count in tabs %}
+            <a href="?status={{ value }}{% if filters.community %}&community={{ filters.community|urlencode }}{% endif %}{% if filters.term %}&term={{ filters.term|urlencode }}{% endif %}{% if filters.sentiment %}&sentiment={{ filters.sentiment }}{% endif %}{% if filters.kind %}&kind={{ filters.kind }}{% endif %}{% if filters.thread %}&thread={{ filters.thread }}{% endif %}"
+               class="px-3 py-1.5 text-[13px] font-semibold rounded-full {% if filters.status == value %}bg-stone-900 text-white{% else %}text-stone-600 hover:bg-stone-100{% endif %}">
+                {{ label }} <span class="{% if filters.status == value %}text-stone-300{% else %}text-stone-400{% endif %} font-medium">{{ count }}</span>
+            </a>
+            {% endfor %}
+        </div>
+        {% if can_triage and filters.status == "new" and page.paginator.count %}
+        <form method="post" action="{% url 'reputation:review_all' workspace_id=workspace.id %}?{{ query_string }}" onsubmit="return confirm('Mark all {{ page.paginator.count }} listed mentions as reviewed?')">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+            <button type="submit" class="px-3 py-1.5 text-[13px] font-semibold text-orange-600 bg-orange-50 border border-orange-200 rounded-full hover:bg-orange-100 cursor-pointer">Mark all reviewed</button>
+        </form>
+        {% endif %}
+    </div>
+
+    {# Filters #}
+    <form method="get" class="bg-white border border-stone-200 rounded-xl p-3 mb-4 flex flex-wrap items-center gap-3">
+        <input type="hidden" name="status" value="{{ filters.status }}">
+        {% if filters.thread %}<input type="hidden" name="thread" value="{{ filters.thread }}">{% endif %}
+        <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Subreddit
+            <select name="community" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+                <option value="">All</option>
+                {% for community in communities %}<option value="{{ community }}" {% if filters.community|lower == community|lower %}selected{% endif %}>r/{{ community }}</option>{% endfor %}
+            </select>
+        </label>
+        <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Term
+            <select name="term" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+                <option value="">All</option>
+                {% for term in terms %}<option value="{{ term }}" {% if filters.term == term %}selected{% endif %}>{{ term }}</option>{% endfor %}
+            </select>
+        </label>
+        <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Tone
+            <select name="sentiment" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+                <option value="">All</option>
+                {% for value, label in sentiments %}<option value="{{ value }}" {% if filters.sentiment == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+            </select>
+        </label>
+        <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Type
+            <select name="kind" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+                <option value="">All</option>
+                {% for value, label in kinds %}<option value="{{ value }}" {% if filters.kind == value %}selected{% endif %}>{{ label }}s</option>{% endfor %}
+            </select>
+        </label>
+        <noscript><button type="submit" class="text-[13px] font-semibold text-stone-700">Apply</button></noscript>
+    </form>
+
+    {% if filters.thread %}
+    <div class="flex items-center justify-between gap-3 bg-stone-50 border border-stone-200 rounded-xl px-4 py-2.5 mb-4 text-sm text-stone-700">
+        <span>Showing one discussion: <span class="font-semibold">{{ thread_filter_title|default:filters.thread }}</span></span>
+        <a href="?status=new" class="text-[13px] font-semibold text-orange-600 hover:text-orange-700">Show everything</a>
+    </div>
+    {% endif %}
+
+    {# Mentions #}
+    {% if page.object_list %}
+    <div class="space-y-3">
+        {% for mention in page.object_list %}
+        <article class="bg-white border border-stone-200 rounded-xl p-4 {% if mention.status == 'new' %}border-l-4 border-l-orange-400{% endif %}">
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500">
+                <span class="font-semibold text-stone-800">r/{{ mention.community }}</span>
+                <span>·</span>
+                <span>u/{{ mention.author }}</span>
+                <span>·</span>
+                <span title="{{ mention.published_at|date:'j M Y H:i' }}">{{ mention.published_at|naturaltime }}</span>
+                <span class="px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 font-medium">{{ mention.get_kind_display }}</span>
+                {% if mention.sentiment == "negative" %}<span class="px-2 py-0.5 rounded-full bg-red-50 text-red-700 font-medium">Negative</span>
+                {% elif mention.sentiment == "positive" %}<span class="px-2 py-0.5 rounded-full bg-green-50 text-green-700 font-medium">Positive</span>{% endif %}
+                {% for term in mention.matched_terms %}<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-medium">{{ term }}</span>{% endfor %}
+                {% if not mention.matched_terms %}
+                    {% if mention.source == "thread" %}<span class="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium" title="A reply in a discussion that mentions you. It does not repeat the name itself.">Reply in a thread about you</span>
+                    {% else %}<span class="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium" title="Reddit's search matched this post, but the words are not in its title or text. They are usually in an image.">Found by Reddit search</span>{% endif %}
+                {% endif %}
+                {% if mention.thread_is_muted %}<span class="px-2 py-0.5 rounded-full bg-stone-100 text-stone-500 font-medium">Muted thread</span>{% endif %}
+            </div>
+
+            {% if mention.is_post %}
+            <h3 class="text-[15px] font-semibold text-stone-900 mt-2 leading-snug">{{ mention.title|highlight_terms:mention.matched_terms }}</h3>
+            {% else %}
+            <p class="text-xs text-stone-500 mt-2">In: <a href="?thread={{ mention.thread_id }}" class="font-medium text-stone-700 hover:text-orange-600">{{ mention.thread_title|default:"a discussion" }}</a></p>
+            {% endif %}
+            {% if mention.body %}
+            <p class="text-sm text-stone-700 mt-1.5 leading-relaxed whitespace-pre-line break-words">{{ mention.body|truncatechars:700|highlight_terms:mention.matched_terms }}</p>
+            {% endif %}
+            {% if mention.link_url %}
+            <p class="text-xs text-stone-500 mt-1.5 break-all">Links to {{ mention.link_url|truncatechars:120|highlight_terms:mention.matched_terms }}</p>
+            {% endif %}
+
+            <div class="flex flex-wrap items-center gap-2 mt-3">
+                <a href="{{ mention.url }}" target="_blank" rel="noopener noreferrer" class="px-3 py-1.5 text-[13px] font-semibold text-white bg-stone-900 rounded-full hover:bg-stone-800">Open on Reddit</a>
+                {% if mention.is_post and mention.num_comments %}
+                <a href="?thread={{ mention.thread_id }}" class="px-3 py-1.5 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:bg-stone-50">{{ mention.num_comments }} comment{{ mention.num_comments|pluralize }}</a>
+                {% endif %}
+                {% if can_triage %}
+                <form method="post" action="{% url 'reputation:set_status' workspace_id=workspace.id mention_id=mention.id %}" class="contents">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    {% if mention.status == "new" %}
+                    <button type="submit" name="status" value="reviewed" class="px-3 py-1.5 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:bg-stone-50 cursor-pointer">Mark reviewed</button>
+                    <button type="submit" name="status" value="dismissed" class="px-3 py-1.5 text-[13px] font-semibold text-stone-500 hover:text-stone-800 cursor-pointer" title="Not about us, or not worth keeping in view">Dismiss</button>
+                    {% else %}
+                    <button type="submit" name="status" value="new" class="px-3 py-1.5 text-[13px] font-semibold text-stone-500 hover:text-stone-800 cursor-pointer">Move back to New</button>
+                    {% endif %}
+                </form>
+                <form method="post" action="{% if mention.thread_is_muted %}{% url 'reputation:unmute_thread' workspace_id=workspace.id %}{% else %}{% url 'reputation:mute_thread' workspace_id=workspace.id %}{% endif %}" class="contents">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <input type="hidden" name="thread_id" value="{{ mention.thread_id }}">
+                    <button type="submit" class="px-3 py-1.5 text-[13px] font-semibold text-stone-500 hover:text-stone-800 cursor-pointer" title="{% if mention.thread_is_muted %}Notify about new mentions in this discussion again{% else %}Stop notifications about this discussion. Its mentions are still collected.{% endif %}">{% if mention.thread_is_muted %}Unmute thread{% else %}Mute thread{% endif %}</button>
+                </form>
+                {% endif %}
+            </div>
+        </article>
+        {% endfor %}
+    </div>
+
+    {% if page.has_other_pages %}
+    <div class="flex items-center justify-between mt-5 text-[13px]">
+        {% if page.has_previous %}<a href="?{{ query_string }}{% if query_string %}&{% endif %}page={{ page.previous_page_number }}" class="font-semibold text-stone-700 hover:text-orange-600">← Newer</a>{% else %}<span></span>{% endif %}
+        <span class="text-stone-400">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+        {% if page.has_next %}<a href="?{{ query_string }}{% if query_string %}&{% endif %}page={{ page.next_page_number }}" class="font-semibold text-stone-700 hover:text-orange-600">Older →</a>{% else %}<span></span>{% endif %}
+    </div>
+    {% endif %}
+
+    {% else %}
+    <div class="bg-white border border-stone-200 rounded-xl p-8 text-center">
+        {% if filters.status == "new" and not filters.community and not filters.term and not filters.sentiment and not filters.kind and not filters.thread %}
+        <p class="text-[15px] font-semibold text-stone-900">Nothing new</p>
+        <p class="text-sm text-stone-500 mt-1">{% if monitor.last_checked_at %}No new mentions since the last check.{% else %}The first check runs within a few minutes of saving your terms.{% endif %}</p>
+        {% else %}
+        <p class="text-[15px] font-semibold text-stone-900">No mentions match these filters</p>
+        <a href="?status=all" class="inline-block text-[13px] font-semibold text-orange-600 mt-2">Show all mentions</a>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {% endif %}
+</div>
+{% endblock %}
