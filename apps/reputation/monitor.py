@@ -119,7 +119,10 @@ def _check(monitor: BrandMonitor, now) -> dict:
 
     account = reddit_account_for(monitor.workspace)
     if account is None:
-        return _finish(monitor, now, {}, error=NO_REDDIT_ACCOUNT)
+        # Not counted as a check: the monitor stays due, so the first real
+        # look happens within minutes of an account being connected instead
+        # of a whole interval later. Finding that out costs no API request.
+        return _finish(monitor, now, {}, error=NO_REDDIT_ACCOUNT, checked=False)
 
     from apps.publisher.engine import _resolve_publish_credentials
 
@@ -304,13 +307,15 @@ def _notify(check: _Check) -> None:
             )
 
 
-def _finish(monitor, now, stats, *, error, new=0, comments_read_until=None, ok=False) -> dict:
+def _finish(monitor, now, stats, *, error, new=0, comments_read_until=None, ok=False, checked=True) -> dict:
     stats = {**stats, "new": new}
-    monitor.last_checked_at = now
     monitor.check_requested_at = None
     monitor.last_error = error
     monitor.last_stats = stats
-    fields = ["last_checked_at", "check_requested_at", "last_error", "last_stats", "updated_at"]
+    fields = ["check_requested_at", "last_error", "last_stats", "updated_at"]
+    if checked:
+        monitor.last_checked_at = now
+        fields.append("last_checked_at")
     if ok:
         # Only a check that got all the way through has seen the backlog.
         monitor.baseline_pending = False
