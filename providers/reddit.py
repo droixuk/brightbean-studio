@@ -45,6 +45,7 @@ import mimetypes
 import os
 import re
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
@@ -118,6 +119,13 @@ _LISTING_LIMIT = 100
 # Accounts whose comments nobody answers.
 _IGNORED_AUTHORS = frozenset({"[deleted]", "automoderator"})
 
+# Reading Reddit at large (brand monitoring). A listing never goes back more
+# than about a thousand things, so there is no point asking for more pages.
+MAX_WATCHED_SUBREDDITS = 50
+_MAX_LISTING_PAGES = 10
+_COMMENT_TREE_LIMIT = 500
+_DOMAIN_NAME = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
+
 _SUBREDDIT_NAME = re.compile(r"^(?:u_)?[A-Za-z0-9_]{2,21}$")
 _REDDIT_USERNAME = re.compile(r"^[A-Za-z0-9_-]{3,20}$")
 _POST_ID_IN_PERMALINK = re.compile(r"/comments/([a-z0-9]+)(?:/|$)")
@@ -134,6 +142,38 @@ def clean_subreddit_name(raw: str | None) -> str | None:
             break
     name = name.strip("/")
     return name if _SUBREDDIT_NAME.match(name) else None
+
+
+def clean_domain_name(raw: str | None) -> str | None:
+    """A bare host name ("shop.example.com") from what a person typed, or ``None``.
+
+    Accepts a pasted URL. The result goes into a request path
+    (``/domain/<name>/new``), so anything that is not a plain host name is
+    refused rather than escaped.
+    """
+    name = (raw or "").strip().lower()
+    name = re.sub(r"^[a-z][a-z0-9+.-]*://", "", name)
+    name = name.split("/")[0].split("?")[0].split("#")[0].split("@")[-1].split(":")[0]
+    name = name.removeprefix("www.")
+    return name if _DOMAIN_NAME.match(name) else None
+
+
+@dataclass(frozen=True)
+class RedditItem:
+    """A post or a comment read from Reddit at large, in one shape for both."""
+
+    kind: str  # "post" or "comment"
+    id: str  # Reddit's full name: t3_… for a post, t1_… for a comment
+    thread_id: str  # the post it belongs to (a post is its own thread)
+    thread_title: str
+    subreddit: str
+    author: str
+    title: str  # "" for a comment
+    body: str
+    url: str
+    link_url: str  # what a link post points to, "" otherwise
+    created_at: datetime
+    num_comments: int = 0  # posts only
 
 
 def composio_user_id(workspace_id) -> str:
@@ -515,6 +555,139 @@ class RedditProvider(SocialProvider):
                 continue
             messages.append(self._inbox_message(comment, author, timestamp, subreddit))
         return messages
+
+    # ------------------------------------------------------------------
+    # Reading Reddit at large (brand monitoring)
+    # ------------------------------------------------------------------
+    #
+    # Reddit's API searches posts but not comments: ``type=comment`` is
+    # accepted and answered with posts. Comments are therefore found two other
+    # ways, both of which read rather than search: the newest comments of a
+    # set of subreddits (``subreddit_comments``) and the comments under one
+    # post (``post_comments``). The caller does the matching.
+
+    def search_posts(self, access_token: str, query: str, *, limit: int = _LISTING_LIMIT) -> list[RedditItem]:
+        """Posts anywhere on Reddit that match ``query``, newest first.
+
+        Reddit's search also matches text inside a post's images, so a result
+        does not always contain the words in its title or body.
+        """
+        listing = self._reddit(
+            access_token,
+            "GET",
+            "/search",
+            {
+                "q": query,
+                "sort": "new",
+                "type": "link",
+                "limit": str(limit),
+                "include_over_18": "on",
+                "raw_json": "1",
+            },
+        )
+        return [_post_item(post) for post in _listing_children(listing, "t3") if post.get("name")]
+
+    def domain_posts(self, access_token: str, domain: str, *, limit: int = _LISTING_LIMIT) -> list[RedditItem]:
+        """Link posts that point at ``domain``, newest first."""
+        name = clean_domain_name(domain)
+        if not name:
+            raise APIError(f"{domain!r} is not a domain name", platform=self.platform_name, retryable=False)
+        listing = self._reddit(access_token, "GET", f"/domain/{name}/new", {"limit": str(limit), "raw_json": "1"})
+        return [_post_item(post) for post in _listing_children(listing, "t3") if post.get("name")]
+
+    def subreddit_comments(
+        self,
+        access_token: str,
+        subreddits: list[str],
+        *,
+        since: datetime,
+        max_pages: int = _MAX_LISTING_PAGES,
+    ) -> tuple[list[RedditItem], bool]:
+        """Every comment made in ``subreddits`` since ``since``.
+
+        One listing covers many subreddits (``/r/a+b+c/comments``), a hundred
+        comments a request, but Reddit lets a listing go back only about a
+        thousand comments. When the subreddits are together busier than that
+        for the window asked, the list is split in two and each half read as
+        its own listing, down to single subreddits if need be.
+
+        Returns the comments and whether every listing reached ``since``:
+        ``False`` means one subreddit alone was busier than a listing can go
+        back, and the oldest part of its window was not read. A name that does
+        not exist, or is private, is skipped by Reddit without a word.
+        """
+        names = [name for name in (clean_subreddit_name(raw) for raw in subreddits) if name]
+        names = list(dict.fromkeys(names))[:MAX_WATCHED_SUBREDDITS]
+        if not names:
+            return [], True
+        return self._comments_since(access_token, names, _aware(since), max(1, max_pages))
+
+    def _comments_since(
+        self, access_token: str, names: list[str], floor: datetime, max_pages: int
+    ) -> tuple[list[RedditItem], bool]:
+        items: list[RedditItem] = []
+        after: str | None = None
+        for page in range(max_pages):
+            query = {"limit": str(_LISTING_LIMIT), "raw_json": "1"}
+            if after:
+                query["after"] = after
+            listing = self._reddit(access_token, "GET", f"/r/{'+'.join(names)}/comments", query)
+            comments = _listing_children(listing, "t1")
+            for comment in comments:
+                if not comment.get("name"):
+                    continue
+                item = _comment_item(comment)
+                if item.created_at < floor:
+                    return items, True
+                items.append(item)
+            data = listing.get("data") if isinstance(listing, dict) else None
+            after = str(data.get("after") or "") if isinstance(data, dict) else ""
+            if not after or not comments:
+                return items, True
+            # The first page shows how fast these subreddits move. If the rest
+            # of the window clearly will not fit, split now rather than after
+            # reading pages that would only be read again.
+            if page == 0 and len(names) > 1 and _outruns_listing(items, floor, max_pages):
+                break
+        if len(names) == 1:
+            return items, False
+        collected: list[RedditItem] = []
+        complete = True
+        for half in (names[0::2], names[1::2]):
+            part, reached = self._comments_since(access_token, half, floor, max_pages)
+            collected += part
+            complete = complete and reached
+        return collected, complete
+
+    def post_comments(self, access_token: str, post_id: str) -> list[RedditItem]:
+        """The comments under one post, replies included, in no particular order.
+
+        Reddit folds the deep or numerous parts of a large discussion into
+        "load more" stubs, which are not followed: up to about five hundred
+        comments come back.
+        """
+        short_id = str(post_id).removeprefix("t3_")
+        if not re.fullmatch(r"[a-z0-9]{1,12}", short_id):
+            raise APIError(f"{post_id!r} is not a Reddit post id", platform=self.platform_name, retryable=False)
+        answer = self._reddit(
+            access_token,
+            "GET",
+            f"/comments/{short_id}",
+            {"limit": str(_COMMENT_TREE_LIMIT), "sort": "new", "raw_json": "1"},
+        )
+        if not isinstance(answer, list) or len(answer) < 2:
+            return []
+        posts = _listing_children(answer[0], "t3")
+        title = str(posts[0].get("title") or "") if posts else ""
+        items: list[RedditItem] = []
+        pending = [answer[1]]
+        while pending:
+            for comment in _listing_children(pending.pop(), "t1"):
+                if comment.get("name"):
+                    items.append(_comment_item(comment, thread_title=title))
+                if isinstance(comment.get("replies"), dict):
+                    pending.append(comment["replies"])
+        return items
 
     def _inbox_message(self, comment: dict, author: str, timestamp: datetime, subreddit: str) -> InboxMessage:
         # A subreddit listing carries the comment's permalink and its post's
@@ -1074,6 +1247,51 @@ def _listing_children(listing, kind: str) -> list[dict]:
         for child in children or []
         if isinstance(child, dict) and child.get("kind") == kind and isinstance(child.get("data"), dict)
     ]
+
+
+def _outruns_listing(first_page: list[RedditItem], floor: datetime, max_pages: int) -> bool:
+    """Whether a listing whose first page is ``first_page`` cannot reach ``floor`` in ``max_pages``."""
+    if not first_page:
+        return False
+    span = (first_page[0].created_at - first_page[-1].created_at).total_seconds()
+    left = (first_page[-1].created_at - floor).total_seconds()
+    if span <= 0:
+        return left > 0
+    return 1 + left / span > max_pages
+
+
+def _post_item(post: dict) -> RedditItem:
+    link_url = "" if post.get("is_self") else str(post.get("url_overridden_by_dest") or post.get("url") or "")
+    return RedditItem(
+        kind="post",
+        id=str(post["name"]),
+        thread_id=str(post["name"]),
+        thread_title=str(post.get("title") or ""),
+        subreddit=str(post.get("subreddit") or ""),
+        author=str(post.get("author") or ""),
+        title=str(post.get("title") or ""),
+        body=str(post.get("selftext") or ""),
+        url=_reddit_url(str(post.get("permalink") or "")),
+        link_url=link_url,
+        created_at=datetime.fromtimestamp(_as_float(post.get("created_utc"), 0.0), tz=UTC),
+        num_comments=_as_int(post.get("num_comments")),
+    )
+
+
+def _comment_item(comment: dict, *, thread_title: str = "") -> RedditItem:
+    return RedditItem(
+        kind="comment",
+        id=str(comment["name"]),
+        thread_id=str(comment.get("link_id") or ""),
+        thread_title=str(comment.get("link_title") or thread_title or ""),
+        subreddit=str(comment.get("subreddit") or ""),
+        author=str(comment.get("author") or ""),
+        title="",
+        body=str(comment.get("body") or ""),
+        url=_reddit_url(str(comment.get("permalink") or "").split("?")[0]),
+        link_url="",
+        created_at=datetime.fromtimestamp(_as_float(comment.get("created_utc"), 0.0), tz=UTC),
+    )
 
 
 def _reddit_url(path: str | None) -> str:

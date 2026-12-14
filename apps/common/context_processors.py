@@ -84,6 +84,26 @@ def sidebar_context(request):
             InboxMessage.objects.for_workspace(workspace.id).filter(status=InboxMessage.Status.UNREAD).count()
         )
 
+    # Reputation link and badge: only where it can do something (a Reddit
+    # account to read through, or terms someone has already saved).
+    sidebar_show_reputation = False
+    sidebar_new_mentions_count = 0
+    if workspace:
+        from apps.reputation.models import BrandMonitor, Mention, MutedThread
+
+        sidebar_show_reputation = (
+            SocialAccount.objects.filter(workspace=workspace, platform="reddit").exists()
+            or BrandMonitor.objects.filter(workspace=workspace).exists()
+        )
+        if sidebar_show_reputation:
+            sidebar_new_mentions_count = (
+                Mention.objects.filter(workspace=workspace, status=Mention.Status.NEW)
+                .exclude(
+                    thread_id__in=MutedThread.objects.filter(workspace=workspace).values_list("thread_id", flat=True)
+                )
+                .count()
+            )
+
     # Pending approval count for badge
     sidebar_pending_approvals = 0
     if workspace:
@@ -137,6 +157,8 @@ def sidebar_context(request):
         "sidebar_unhealthy_channels": sidebar_unhealthy_channels,
         "sidebar_connectable_platforms": sidebar_connectable_platforms,
         "sidebar_unread_inbox_count": sidebar_unread_inbox_count,
+        "sidebar_show_reputation": sidebar_show_reputation,
+        "sidebar_new_mentions_count": sidebar_new_mentions_count,
         "sidebar_pending_approvals": sidebar_pending_approvals,
         "sidebar_idea_columns": sidebar_idea_columns,
         "sidebar_idea_tags": sidebar_idea_tags,

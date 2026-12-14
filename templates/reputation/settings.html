@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+
+{% block title %}Reputation settings - {{ workspace.name }} - Brightbean{% endblock %}
+
+{% block content %}
+<div class="max-w-2xl">
+    <a href="{% url 'reputation:index' workspace_id=workspace.id %}" class="text-[13px] font-semibold text-stone-500 hover:text-stone-800">← Reputation</a>
+    <h2 class="text-xl font-semibold text-stone-900 tracking-tight mt-2">Reputation settings</h2>
+    <p class="text-sm text-stone-500 mt-1 mb-6">Which words mean “us” for {{ workspace.name }}, and where to look for them.</p>
+
+    {% if not reddit_account %}
+    <div class="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl px-4 py-3 mb-5 text-sm">
+        No Reddit account is connected to this workspace. Mentions are read through a connected Reddit account, so nothing is checked until one is connected.
+    </div>
+    {% endif %}
+
+    <form method="post" class="bg-white border border-stone-200 rounded-xl p-5 space-y-5">
+        {% csrf_token %}
+        {% if form.non_field_errors %}<p class="text-sm text-red-600">{{ form.non_field_errors|join:" " }}</p>{% endif %}
+
+        <div>
+            <label for="id_keywords" class="block text-sm font-semibold text-stone-900">Brand names and keywords</label>
+            <p class="text-xs text-stone-500 mt-0.5 mb-2">One per line. Upper and lower case do not matter. Whole words only: “acme” finds “Acme” and “acme.com”, not “acmeology”.</p>
+            <textarea id="id_keywords" name="keywords" rows="3" class="w-full px-3 py-2 text-sm border border-stone-200 rounded-lg outline-none focus:border-stone-400">{{ form.keywords.value|default:"" }}</textarea>
+            {% for error in form.keywords.errors %}<p class="text-xs text-red-600 mt-1">{{ error }}</p>{% endfor %}
+        </div>
+
+        <div>
+            <label for="id_domains" class="block text-sm font-semibold text-stone-900">Website domains</label>
+            <p class="text-xs text-stone-500 mt-0.5 mb-2">One per line, like <span class="font-mono">example.com</span>. Finds posts that link to the site and text that names it.</p>
+            <textarea id="id_domains" name="domains" rows="3" class="w-full px-3 py-2 text-sm border border-stone-200 rounded-lg outline-none focus:border-stone-400">{{ form.domains.value|default:"" }}</textarea>
+            {% for error in form.domains.errors %}<p class="text-xs text-red-600 mt-1">{{ error }}</p>{% endfor %}
+        </div>
+
+        <div>
+            <label for="id_subreddits" class="block text-sm font-semibold text-stone-900">Subreddits to read comments in</label>
+            <p class="text-xs text-stone-500 mt-0.5 mb-2">One per line. Reddit can search posts everywhere, but not comments: a comment that mentions you is only found in the subreddits listed here, or under a post that mentions you.</p>
+            <textarea id="id_subreddits" name="subreddits" rows="5" class="w-full px-3 py-2 text-sm border border-stone-200 rounded-lg outline-none focus:border-stone-400">{{ form.subreddits.value|default:"" }}</textarea>
+            {% for error in form.subreddits.errors %}<p class="text-xs text-red-600 mt-1">{{ error }}</p>{% endfor %}
+        </div>
+
+        <div>
+            <label for="id_ignored_authors" class="block text-sm font-semibold text-stone-900">Your own Reddit accounts</label>
+            <p class="text-xs text-stone-500 mt-0.5 mb-2">One per line. What these accounts write is not a mention. {% if reddit_account %}The connected account is left out already.{% endif %}</p>
+            <textarea id="id_ignored_authors" name="ignored_authors" rows="2" class="w-full px-3 py-2 text-sm border border-stone-200 rounded-lg outline-none focus:border-stone-400">{{ form.ignored_authors.value|default:"" }}</textarea>
+            {% for error in form.ignored_authors.errors %}<p class="text-xs text-red-600 mt-1">{{ error }}</p>{% endfor %}
+        </div>
+
+        <div class="flex flex-wrap items-center gap-6">
+            <label class="text-sm font-semibold text-stone-900">Check
+                <select name="check_interval_hours" class="ml-2 text-sm font-medium text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+                    {% for value, label in form.fields.check_interval_hours.choices %}<option value="{{ value }}" {% if form.check_interval_hours.value|stringformat:"s" == value|stringformat:"s" %}selected{% endif %}>{{ label|lower }}</option>{% endfor %}
+                </select>
+            </label>
+            <label class="inline-flex items-center gap-2 text-sm font-semibold text-stone-900">
+                <input type="checkbox" name="is_enabled" {% if form.is_enabled.value %}checked{% endif %} class="rounded border-stone-300">
+                Monitoring is on
+            </label>
+        </div>
+        <p class="text-xs text-stone-500">Every check uses a few Reddit requests (about ten, more when the watched subreddits are busy), which count against the Composio plan Reddit is connected through.</p>
+
+        <button type="submit" class="px-5 py-2 text-[13px] font-semibold text-white bg-stone-900 rounded-full hover:bg-stone-800 cursor-pointer">Save</button>
+    </form>
+
+    {% if suggestions %}
+    <div class="bg-white border border-stone-200 rounded-xl p-5 mt-5">
+        <h3 class="text-sm font-semibold text-stone-900">Mentions were found in subreddits you do not watch</h3>
+        <p class="text-xs text-stone-500 mt-0.5 mb-3">Their posts are found either way. Watch one to also find comments there.</p>
+        <div class="flex flex-wrap gap-2">
+            {% for row in suggestions %}
+            <form method="post" action="{% url 'reputation:add_subreddit' workspace_id=workspace.id %}">
+                {% csrf_token %}
+                <input type="hidden" name="subreddit" value="{{ row.community }}">
+                <button type="submit" class="px-3 py-1.5 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:bg-stone-50 cursor-pointer">+ r/{{ row.community }} <span class="text-stone-400 font-medium">{{ row.n }}</span></button>
+            </form>
+            {% endfor %}
+        </div>
+    </div>
+    {% endif %}
+
+    {% if muted_threads %}
+    <div class="bg-white border border-stone-200 rounded-xl p-5 mt-5">
+        <h3 class="text-sm font-semibold text-stone-900">Muted discussions</h3>
+        <p class="text-xs text-stone-500 mt-0.5 mb-3">Their mentions are still collected; nobody is notified about them.</p>
+        <ul class="divide-y divide-stone-100">
+            {% for thread in muted_threads %}
+            <li class="flex items-center justify-between gap-3 py-2">
+                <a href="{% url 'reputation:index' workspace_id=workspace.id %}?thread={{ thread.thread_id }}" class="text-sm text-stone-800 hover:text-orange-600 truncate">{{ thread.title|default:thread.thread_id }}</a>
+                <form method="post" action="{% url 'reputation:unmute_thread' workspace_id=workspace.id %}">
+                    {% csrf_token %}
+                    <input type="hidden" name="thread_id" value="{{ thread.thread_id }}">
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    <button type="submit" class="text-[13px] font-semibold text-stone-500 hover:text-stone-800 cursor-pointer">Unmute</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ul>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}

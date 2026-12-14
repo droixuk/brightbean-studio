@@ -78,6 +78,7 @@ LOCAL_APPS = [
     "apps.analytics",
     "apps.business_profiles",
     "apps.channels",
+    "apps.reputation",
     "theme",
 ]
 
@@ -677,6 +678,15 @@ YOUTUBE_LIVE_OPTIONS = env.bool("YOUTUBE_LIVE_OPTIONS", default=True)
 # urgent — the alternative is paying that on every poll, which is the bug this
 # whole change exists to fix.
 INBOX_DEEP_SWEEP_SECONDS = env.int("INBOX_DEEP_SWEEP_SECONDS", default=7 * 24 * 60 * 60)
+
+# ---------------------------------------------------------------------------
+# Reputation (brand mentions found outside a workspace's own accounts)
+# ---------------------------------------------------------------------------
+# How old a post or comment may be and still be collected. The first check of
+# a new term goes back this far and no further.
+REPUTATION_BACKLOG_DAYS = env.int("REPUTATION_BACKLOG_DAYS", default=30)
+# For how many days after a post mentions a brand its comments keep being read.
+REPUTATION_FOLLOW_THREAD_DAYS = env.int("REPUTATION_FOLLOW_THREAD_DAYS", default=7)
 
 # Webhook verification
 FACEBOOK_WEBHOOK_VERIFY_TOKEN = env("FACEBOOK_WEBHOOK_VERIFY_TOKEN", default="")
