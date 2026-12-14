@@ -322,6 +322,31 @@ def test_without_a_reddit_account_the_check_says_so(monitor, use_reddit):
     monitor.refresh_from_db()
     assert monitor.last_error == NO_REDDIT_ACCOUNT
     assert fake.calls == []
+    # Still due: the first real check must not wait a whole interval once an
+    # account is connected.
+    assert monitor.last_checked_at is None
+    assert monitor.is_due(NOW + timedelta(minutes=15))
+
+
+def test_the_first_check_follows_soon_after_reddit_is_connected(monitor, use_reddit):
+    fake = use_reddit(FakeReddit(search=[post("t3_p1", "Acme?")]))
+    assert run_due_checks(now=NOW) == 1
+    assert fake.calls == []
+
+    from apps.social_accounts.models import SocialAccount
+
+    SocialAccount.objects.create(
+        workspace=monitor.workspace,
+        platform="reddit",
+        account_platform_id="t5_own",
+        account_handle="r/AcmeOfficial",
+        oauth_access_token="ca_abc123:acme_store",
+        connection_status=SocialAccount.ConnectionStatus.CONNECTED,
+    )
+    assert run_due_checks(now=NOW + timedelta(minutes=15)) == 1
+    assert _ids(monitor.workspace) == ["t3_p1"]
+    monitor.refresh_from_db()
+    assert monitor.last_error == "" and monitor.last_checked_at == NOW + timedelta(minutes=15)
 
 
 def test_a_check_already_running_is_not_started_twice(monitor, reddit_account, use_reddit):
