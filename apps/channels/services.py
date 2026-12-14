@@ -106,6 +106,9 @@ def profile_url(account: SocialAccount, extras: dict[str, Any] | None = None) ->
         return f"https://www.pinterest.com/{handle}/"
     if platform == "devto" and handle:
         return f"https://dev.to/{handle}"
+    if platform == "reddit" and handle.lower().startswith("r/"):
+        # A Reddit account is one subreddit; its handle is "r/<name>".
+        return f"https://www.reddit.com/{handle}/"
     if platform == "google_business" and extras.get("maps_url"):
         return str(extras["maps_url"])
     return ""

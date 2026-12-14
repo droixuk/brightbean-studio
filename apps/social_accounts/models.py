@@ -417,6 +417,7 @@ class SocialAccount(models.Model):
         "google_business": 1500,
         "mastodon": 500,
         "devto": 25000,
+        "reddit": 40000,
     }
 
     @property
@@ -475,6 +476,12 @@ class SocialAccount(models.Model):
             "title_label": "Article Title",
             "caption_label": "Body (Markdown)",
             "supports_first_comment": False,
+        },
+        "reddit": {
+            "needs_title": True,
+            "title_max_length": 300,
+            "title_label": "Post Title",
+            "caption_label": "Body (Markdown)",
         },
     }
 
@@ -601,6 +608,7 @@ class SocialAccount(models.Model):
             "google_business": "gb",
             "mastodon": "ma",
             "devto": "dv",
+            "reddit": "rd",
         }
         return icons.get(self.platform, self.platform[:2])
 

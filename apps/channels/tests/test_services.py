@@ -227,6 +227,8 @@ class TestProfileUrl:
             ("facebook", "", "998", "https://www.facebook.com/998"),
             ("linkedin_company", "", "urn:li:organization:5", ""),
             ("google_business", "", "locations/1", ""),
+            ("reddit", "r/DroiX", "t5_1", "https://www.reddit.com/r/DroiX/"),
+            ("reddit", "", "t5_1", ""),
         ],
     )
     def test_derived(self, platform, handle, native, expected):
