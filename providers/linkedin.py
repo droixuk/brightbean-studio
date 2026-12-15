@@ -63,6 +63,26 @@ def _encode_urn(urn: str) -> str:
     return quote(urn, safe="")
 
 
+def picture_url(media: dict | None) -> str | None:
+    """The address of a picture LinkedIn returned with ``:playableStreams``.
+
+    Without that decoration LinkedIn gives only the picture's URN, which no
+    browser can load. It comes in several sizes, smallest first: the first one
+    of at least 200 pixels is taken, or else the largest.
+    """
+    chosen = None
+    for element in (media or {}).get("elements", []):
+        identifiers = element.get("identifiers") or []
+        url = identifiers[0].get("identifier") if identifiers else None
+        if not url:
+            continue
+        chosen = url
+        still = element.get("data", {}).get("com.linkedin.digitalmedia.mediaartifact.StillImage", {})
+        if (still.get("storageSize", {}).get("width") or 0) >= 200:
+            break
+    return chosen
+
+
 # Characters LinkedIn treats as reserved in the Posts API "commentary"
 # (little-text) field. If any is sent unescaped, LinkedIn silently truncates the
 # commentary at the first occurrence (e.g. a "(" drops everything after it).
@@ -225,7 +245,9 @@ class LinkedInProvider(SocialProvider):
     def get_profile(self, access_token: str) -> AccountProfile:
         resp = self._request(
             "GET",
-            f"{API_BASE}/v2/me",
+            f"{API_BASE}/v2/me"
+            "?projection=(id,localizedFirstName,localizedLastName,vanityName,"
+            "profilePicture(displayImage~:playableStreams))",
             access_token=access_token,
             headers=LINKEDIN_HEADERS,
         )
@@ -236,9 +258,13 @@ class LinkedInProvider(SocialProvider):
         return AccountProfile(
             platform_id=data.get("id", ""),
             name=name,
-            avatar_url=data.get("profilePicture", {}).get("displayImage"),
+            avatar_url=picture_url(data.get("profilePicture", {}).get("displayImage~")),
             extra=data,
         )
+
+    def _member_profile(self, access_token: str) -> AccountProfile:
+        """The person whose login this is, whatever account ``get_profile`` describes."""
+        return self.get_profile(access_token)
 
     # ------------------------------------------------------------------
     # Publishing
@@ -248,7 +274,7 @@ class LinkedInProvider(SocialProvider):
         author = content.extra.get("author")
         if not author:
             # Derive from profile
-            profile = self.get_profile(access_token)
+            profile = self._member_profile(access_token)
             author = f"urn:li:person:{profile.platform_id}"
 
         if content.post_type == PostType.IMAGE and (content.media_files or content.media_urls):
@@ -520,7 +546,7 @@ class LinkedInProvider(SocialProvider):
 
         post_id should be the post URN (e.g. urn:li:share:123456).
         """
-        profile = self.get_profile(access_token)
+        profile = self._member_profile(access_token)
         actor = f"urn:li:person:{profile.platform_id}"
 
         resp = self._request(
@@ -546,7 +572,7 @@ class LinkedInProvider(SocialProvider):
 
     def get_messages(self, access_token: str, since: datetime | None = None) -> list[InboxMessage]:
         # Determine author URN
-        profile = self.get_profile(access_token)
+        profile = self._member_profile(access_token)
         author = f"urn:li:person:{profile.platform_id}"
 
         # Fetch recent posts by this author
@@ -641,7 +667,7 @@ class LinkedInProvider(SocialProvider):
                 platform=self.platform_name,
             )
 
-        profile = self.get_profile(access_token)
+        profile = self._member_profile(access_token)
         actor = f"urn:li:person:{profile.platform_id}"
 
         resp = self._request(

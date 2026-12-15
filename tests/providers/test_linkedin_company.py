@@ -1,4 +1,4 @@
-"""Tests for LinkedInCompanyProvider.get_user_pages."""
+"""Tests for LinkedInCompanyProvider."""
 
 from unittest.mock import MagicMock, patch
 
@@ -147,3 +147,69 @@ class TestGetUserPages:
         pages = provider.get_user_pages("token")
 
         assert pages[0]["id"] == "33333"
+
+
+def _pictures(*widths: int) -> dict:
+    return {
+        "elements": [
+            {
+                "data": {"com.linkedin.digitalmedia.mediaartifact.StillImage": {"storageSize": {"width": width}}},
+                "identifiers": [{"identifier": f"https://media.licdn.com/{width}.jpg"}],
+            }
+            for width in widths
+        ]
+    }
+
+
+ME = {
+    "id": "person1",
+    "localizedFirstName": "Ada",
+    "localizedLastName": "Lovelace",
+    "profilePicture": {"displayImage": "urn:li:digitalmediaAsset:abc", "displayImage~": _pictures(100, 200, 400)},
+}
+
+
+class TestGetProfile:
+    @patch.object(LinkedInCompanyProvider, "_request")
+    def test_describes_the_page_and_not_the_person_logged_in(self, mock_request):
+        mock_request.return_value = _make_response(
+            {
+                "id": 98765,
+                "localizedName": "Acme Robotics",
+                "vanityName": "acme-robotics",
+                "logoV2": {"original": "urn:li:digitalmediaAsset:logo", "original~": _pictures(100, 200, 400)},
+            }
+        )
+
+        profile = LinkedInCompanyProvider({"organization_id": "98765"}).get_profile("token")
+
+        assert "/v2/organizations/98765?" in mock_request.call_args.args[1]
+        assert (profile.platform_id, profile.name, profile.handle) == ("98765", "Acme Robotics", "acme-robotics")
+        assert profile.avatar_url == "https://media.licdn.com/200.jpg"
+
+    @patch.object(LinkedInCompanyProvider, "_request")
+    def test_is_the_person_until_a_page_is_picked(self, mock_request):
+        mock_request.return_value = _make_response(ME)
+
+        profile = LinkedInCompanyProvider().get_profile("token")
+
+        assert "/v2/me?" in mock_request.call_args.args[1]
+        assert (profile.platform_id, profile.name) == ("person1", "Ada Lovelace")
+        # An address a browser can load, never the picture's URN.
+        assert profile.avatar_url == "https://media.licdn.com/200.jpg"
+
+    @patch.object(LinkedInCompanyProvider, "_request")
+    def test_a_page_without_a_logo_has_no_picture(self, mock_request):
+        mock_request.return_value = _make_response({"id": 98765, "localizedName": "Acme Robotics"})
+
+        assert LinkedInCompanyProvider({"organization_id": "98765"}).get_profile("token").avatar_url is None
+
+    @patch.object(LinkedInCompanyProvider, "_request")
+    def test_a_comment_still_names_the_person_as_its_actor(self, mock_request):
+        comment = _make_response({"id": "c1"})
+        comment.headers = {}
+        mock_request.side_effect = [_make_response(ME), comment]
+
+        LinkedInCompanyProvider({"organization_id": "98765"}).publish_comment("token", "urn:li:share:1", "Hello")
+
+        assert mock_request.call_args.kwargs["json"]["actor"] == "urn:li:person:person1"

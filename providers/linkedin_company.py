@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import logging
 
-from .linkedin import API_BASE, LINKEDIN_HEADERS, LinkedInProvider
+from .linkedin import API_BASE, LINKEDIN_HEADERS, LinkedInProvider, picture_url
+from .types import AccountProfile
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,34 @@ class LinkedInCompanyProvider(LinkedInProvider):
             "rw_organization_admin",
         ]
 
+    def get_profile(self, access_token: str) -> AccountProfile:
+        """The Page itself, once it is known which one this account is.
+
+        The login belongs to a person, so ``/v2/me`` describes that person.
+        Before a Page has been picked there is nothing else to describe.
+        """
+        organization_id = self.credentials.get("organization_id")
+        if not organization_id:
+            return super().get_profile(access_token)
+        resp = self._request(
+            "GET",
+            f"{API_BASE}/v2/organizations/{organization_id}"
+            "?projection=(id,localizedName,vanityName,logoV2(original~:playableStreams))",
+            access_token=access_token,
+            headers=LINKEDIN_HEADERS,
+        )
+        org = resp.json()
+        return AccountProfile(
+            platform_id=str(org.get("id") or organization_id),
+            name=org.get("localizedName", ""),
+            handle=org.get("vanityName") or None,
+            avatar_url=picture_url(org.get("logoV2", {}).get("original~")),
+            extra=org,
+        )
+
+    def _member_profile(self, access_token: str) -> AccountProfile:
+        return LinkedInProvider.get_profile(self, access_token)
+
     def get_user_pages(self, access_token: str) -> list[dict]:
         resp = self._request(
             "GET",
@@ -45,20 +74,13 @@ class LinkedInCompanyProvider(LinkedInProvider):
             org = element.get("organizationalTarget~", {})
             org_urn = element.get("organizationalTarget", "")
             org_id = org_urn.split(":")[-1] if org_urn else org.get("id", "")
-            logo_url = None
-            logo = org.get("logoV2", {}).get("original~", {})
-            elements = logo.get("elements", [])
-            if elements:
-                identifiers = elements[0].get("identifiers", [])
-                if identifiers:
-                    logo_url = identifiers[0].get("identifier")
             pages.append(
                 {
                     "id": str(org_id),
                     "name": org.get("localizedName", ""),
                     "handle": org.get("vanityName", ""),
                     "access_token": access_token,
-                    "picture": logo_url,
+                    "picture": picture_url(org.get("logoV2", {}).get("original~")),
                 }
             )
         return pages
