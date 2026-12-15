@@ -787,7 +787,7 @@ It needs a Reddit account connected to the workspace (see [Reddit](#reddit)); me
 - **Subreddits to read comments in**: see the limit below.
 - **Your own Reddit accounts**: what they write is not a mention.
 
-A background job then checks on the schedule the workspace picks (every 6 hours by default) and stores each mention once. Owners and managers get one in-app notification per discussion per check; **Mute thread** stops the notifications for a discussion that has been heard enough, while its mentions keep being collected. Each mention can be marked reviewed or dismissed, and opens on Reddit to be answered there.
+A background job then checks on the schedule the workspace picks (every 6 hours by default) and stores each mention once. Owners and managers get one in-app notification per discussion per check; **Mute thread** stops the notifications for a discussion that has been heard enough, while its mentions keep being collected. Each mention can be marked reviewed or dismissed, and opens on Reddit to be answered there. The heart records that somebody on the team upvoted it; it is a note for the team and does not vote on Reddit.
 
 **What it can and cannot find.** Reddit's API searches posts, not comments. So:
 

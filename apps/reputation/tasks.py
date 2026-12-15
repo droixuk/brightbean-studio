@@ -13,11 +13,13 @@ REPUTATION_CYCLE_SECONDS = 15 * 60
 
 @background(schedule=0)
 def run_reputation_cycle():
+    from .icons import refresh_due_icons
     from .monitor import run_due_checks
 
     ran = run_due_checks()
     if ran:
         logger.info("Reputation: checked %d workspace(s)", ran)
+    refresh_due_icons()
 
 
 @background(schedule=0)

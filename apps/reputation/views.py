@@ -31,6 +31,7 @@ STATUS_TABS = [
     ("new", "New"),
     ("reviewed", "Reviewed"),
     ("dismissed", "Dismissed"),
+    ("upvoted", "Upvoted"),
     ("all", "All"),
 ]
 
@@ -81,7 +82,9 @@ def _filters(request) -> dict:
 
 def _filtered(workspace, filters: dict):
     mentions = Mention.objects.filter(workspace=workspace)
-    if filters["status"] != "all":
+    if filters["status"] == "upvoted":
+        mentions = mentions.filter(upvoted_at__isnull=False)
+    elif filters["status"] != "all":
         mentions = mentions.filter(status=filters["status"])
     if filters["thread"]:
         mentions = mentions.filter(thread_id=filters["thread"])
@@ -102,13 +105,18 @@ def index(request, workspace_id):
     workspace = _workspace(request, workspace_id)
     monitor = _monitor(workspace)
     filters = _filters(request)
-    page = Paginator(_filtered(workspace, filters), PAGE_SIZE).get_page(request.GET.get("page"))
+    page = Paginator(_filtered(workspace, filters).select_related("upvoted_by"), PAGE_SIZE).get_page(
+        request.GET.get("page")
+    )
     muted = _muted_ids(workspace)
+    icons = monitor.term_icons
     for mention in page.object_list:
         mention.thread_is_muted = mention.thread_id in muted
+        mention.term_labels = [(term, icons.get(term, "")) for term in mention.matched_terms]
 
     counts = dict(Mention.objects.filter(workspace=workspace).values_list("status").annotate(n=Count("id")))
     counts["all"] = sum(counts.values())
+    counts["upvoted"] = Mention.objects.filter(workspace=workspace, upvoted_at__isnull=False).count()
     query = request.GET.copy()
     query.pop("page", None)
     permissions = _permissions(request)
@@ -156,6 +164,20 @@ def set_status(request, workspace_id, mention_id):
     mention.reviewed_by = None if status == Mention.Status.NEW else request.user
     mention.save(update_fields=["status", "reviewed_at", "reviewed_by"])
     return _back(request, workspace)
+
+
+@login_required
+@require_permission("use_inbox")
+@require_POST
+def set_upvoted(request, workspace_id, mention_id):
+    """Record that the team upvoted a mention, or take that back. Nothing is sent to Reddit."""
+    workspace = _workspace(request, workspace_id)
+    mention = get_object_or_404(Mention, pk=mention_id, workspace=workspace)
+    upvoted = request.POST.get("upvoted") == "1"
+    mention.upvoted_at = timezone.now() if upvoted else None
+    mention.upvoted_by = request.user if upvoted else None
+    mention.save(update_fields=["upvoted_at", "upvoted_by"])
+    return _back(request, workspace, anchor=f"#mention-{mention.pk}")
 
 
 @login_required
@@ -279,10 +301,10 @@ def settings_page(request, workspace_id):
     )
 
 
-def _back(request, workspace):
+def _back(request, workspace, anchor=""):
     """Return to the page the action was taken on, filters and all."""
     target = request.POST.get("next", "")
     home = f"/workspace/{workspace.id}/reputation/"
     if not target.startswith(home) or "//" in target[1:] or "\\" in target:
         target = home
-    return redirect(target)
+    return redirect(target + anchor)
