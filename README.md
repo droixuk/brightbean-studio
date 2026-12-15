@@ -780,7 +780,7 @@ Things to know:
 
 The **Reputation** page (in the sidebar, under Analytics) lists what people on Reddit say about a workspace's brands outside its own accounts: the thing you would otherwise do by searching Reddit for your name and sorting by new.
 
-It needs a Reddit account connected to the workspace (see [Reddit](#reddit)); mentions are read through it. Then, under **Reputation → Settings**, a workspace owner lists:
+It needs a Reddit account connected to the workspace (see [Reddit](#reddit)); mentions are read through it. Then, under **Reputation → Settings**, a workspace owner or manager lists:
 
 - **Brand names and keywords**: matched as whole words, in any case.
 - **Website domains**: finds posts that link to the site and text that names it.

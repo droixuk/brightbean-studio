@@ -35,6 +35,11 @@ STATUS_TABS = [
 ]
 
 
+# Owners and managers. ``manage_workspace_settings`` would leave managers out,
+# who are the ones told about new mentions and who handle them.
+CONFIGURE_PERMISSION = "manage_social_accounts"
+
+
 def _workspace(request, workspace_id) -> Workspace:
     workspace = get_object_or_404(Workspace, id=workspace_id)
     if not WorkspaceMembership.objects.filter(user=request.user, workspace=workspace).exists():
@@ -125,7 +130,7 @@ def index(request, workspace_id):
         "query_string": query.urlencode(),
         "has_reddit_account": reddit_account_for(workspace) is not None,
         "can_triage": permissions.get("use_inbox", False),
-        "can_configure": permissions.get("manage_workspace_settings", False),
+        "can_configure": permissions.get(CONFIGURE_PERMISSION, False),
         "thread_filter_title": (
             Mention.objects.filter(workspace=workspace, thread_id=filters["thread"])
             .values_list("thread_title", flat=True)
@@ -219,7 +224,7 @@ def check_now(request, workspace_id):
 
 
 @login_required
-@require_permission("manage_workspace_settings")
+@require_permission(CONFIGURE_PERMISSION)
 @require_POST
 def add_subreddit(request, workspace_id):
     """Start watching a subreddit suggested on the settings page."""
@@ -235,7 +240,7 @@ def add_subreddit(request, workspace_id):
 
 
 @login_required
-@require_permission("manage_workspace_settings")
+@require_permission(CONFIGURE_PERMISSION)
 def settings_page(request, workspace_id):
     workspace = _workspace(request, workspace_id)
     monitor = _monitor(workspace)

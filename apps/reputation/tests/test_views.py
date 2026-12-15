@@ -8,6 +8,7 @@ from django.contrib.messages import get_messages
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.members.models import OrgMembership, WorkspaceMembership
 from apps.reputation.models import BrandMonitor, Mention, MutedThread
 
 pytestmark = pytest.mark.django_db
@@ -22,8 +23,6 @@ def owner_client(client, owner):
 @pytest.fixture
 def viewer_client(client, django_user_model, organization, workspace):
     """A client-role member: may look at analytics, may not use the inbox or change settings."""
-    from apps.members.models import OrgMembership, WorkspaceMembership
-
     viewer = django_user_model.objects.create_user(
         email="viewer@example.com", password="x" * 12, name="Viewer", tos_accepted_at=timezone.now()
     )
@@ -297,6 +296,29 @@ def test_a_viewer_can_read_but_not_act_or_configure(viewer_client, workspace, mo
     assert viewer_client.post(_url("mute_thread", workspace), {"thread_id": "t3_p1"}).status_code == 403
     assert viewer_client.post(_url("check_now", workspace)).status_code == 403
     assert viewer_client.get(_url("settings", workspace)).status_code == 403
+
+
+@pytest.mark.parametrize(("role", "allowed"), [("manager", True), ("editor", False)])
+def test_managers_can_configure_and_editors_cannot(
+    client, django_user_model, organization, workspace, monitor, role, allowed
+):
+    member = django_user_model.objects.create_user(
+        email=f"{role}@example.com", password="x" * 12, name=role, tos_accepted_at=timezone.now()
+    )
+    OrgMembership.objects.create(user=member, organization=organization, org_role="admin")
+    WorkspaceMembership.objects.create(user=member, workspace=workspace, workspace_role=role)
+    client.force_login(member)
+
+    page = client.get(_url("index", workspace))
+    assert page.status_code == 200
+    assert page.context["can_configure"] is allowed
+    assert (_url("settings", workspace) in page.content.decode()) is allowed
+
+    assert client.get(_url("settings", workspace)).status_code == (200 if allowed else 403)
+    added = client.post(_url("add_subreddit", workspace), {"subreddit": "somewhere_new"})
+    assert added.status_code == (302 if allowed else 403)
+    monitor.refresh_from_db()
+    assert ("somewhere_new" in monitor.subreddits) is allowed
 
 
 def test_another_workspaces_mentions_are_out_of_reach(owner_client, organization, workspace, monitor):
