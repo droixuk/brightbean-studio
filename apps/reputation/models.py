@@ -26,6 +26,10 @@ CHECK_INTERVAL_CHOICES = [
 DEFAULT_CHECK_INTERVAL_HOURS = 6
 
 
+def _bare(name: str) -> str:
+    return "".join(char for char in name.lower() if char.isalnum())
+
+
 class BrandMonitor(models.Model):
     """One workspace's brand terms, where to look for them, and how the last look went."""
 
@@ -60,6 +64,9 @@ class BrandMonitor(models.Model):
     last_error = models.TextField(blank=True, default="")
     last_stats = models.JSONField(default=dict, blank=True)
 
+    # {domain: {"url": the icon its site declares, "checked_at": ISO time}}
+    domain_icons = models.JSONField(default=dict, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -76,6 +83,23 @@ class BrandMonitor(models.Model):
     @property
     def terms(self) -> list[str]:
         return [*self.keywords, *self.domains]
+
+    @property
+    def term_icons(self) -> dict[str, str]:
+        """The logo to show beside each term that has one.
+
+        A keyword has no site of its own, so it borrows the icon of the first
+        domain called the same: "Acme" that of acme.com.
+        """
+        icons = {domain: entry["url"] for domain, entry in self.domain_icons.items() if entry.get("url")}
+        by_name: dict[str, str] = {}
+        for domain in self.domains:
+            if domain in icons:
+                by_name.setdefault(_bare(domain.split(".")[0]), icons[domain])
+        for keyword in self.keywords:
+            if _bare(keyword) in by_name:
+                icons.setdefault(keyword, by_name[_bare(keyword)])
+        return icons
 
     @property
     def next_check_at(self):
@@ -147,6 +171,13 @@ class Mention(models.Model):
     found_at = models.DateTimeField(auto_now_add=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
     reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    # Somebody on the team upvoted it on the platform and said so here. Kept
+    # apart from ``status``: a mention can be upvoted and still need an answer.
+    upvoted_at = models.DateTimeField(null=True, blank=True)
+    upvoted_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
 

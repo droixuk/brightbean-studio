@@ -13,4 +13,5 @@ urlpatterns = [
     path("threads/mute/", views.mute_thread, name="mute_thread"),
     path("threads/unmute/", views.unmute_thread, name="unmute_thread"),
     path("mentions/<uuid:mention_id>/status/", views.set_status, name="set_status"),
+    path("mentions/<uuid:mention_id>/upvoted/", views.set_upvoted, name="set_upvoted"),
 ]

@@ -59,7 +59,7 @@
         {% if can_configure %}
         <a href="{% url 'reputation:settings' workspace_id=workspace.id %}" class="inline-flex mt-4 px-5 py-2 text-[13px] font-semibold text-white bg-stone-900 rounded-full hover:bg-stone-800">Add brand terms</a>
         {% else %}
-        <p class="text-xs text-stone-400 mt-3">Ask a workspace owner to set this up.</p>
+        <p class="text-xs text-stone-400 mt-3">Ask a workspace owner or manager to set this up.</p>
         {% endif %}
     </div>
     {% else %}
@@ -89,7 +89,7 @@
             {% endfor %}
         </div>
         {% if can_triage and filters.status == "new" and page.paginator.count %}
-        <form method="post" action="{% url 'reputation:review_all' workspace_id=workspace.id %}?{{ query_string }}" onsubmit="return confirm('Mark all {{ page.paginator.count }} listed mentions as reviewed?')">
+        <form method="post" action="{% url 'reputation:review_all' workspace_id=workspace.id %}?{{ query_string }}" x-data @submit="if (!confirm('Mark all {{ page.paginator.count }} listed mentions as reviewed?')) $event.preventDefault()">
             {% csrf_token %}
             <input type="hidden" name="next" value="{{ request.get_full_path }}">
             <button type="submit" class="px-3 py-1.5 text-[13px] font-semibold text-orange-600 bg-orange-50 border border-orange-200 rounded-full hover:bg-orange-100 cursor-pointer">Mark all reviewed</button>
@@ -102,25 +102,25 @@
         <input type="hidden" name="status" value="{{ filters.status }}">
         {% if filters.thread %}<input type="hidden" name="thread" value="{{ filters.thread }}">{% endif %}
         <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Subreddit
-            <select name="community" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+            <select name="community" x-data @change="$el.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
                 <option value="">All</option>
                 {% for community in communities %}<option value="{{ community }}" {% if filters.community|lower == community|lower %}selected{% endif %}>r/{{ community }}</option>{% endfor %}
             </select>
         </label>
         <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Term
-            <select name="term" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+            <select name="term" x-data @change="$el.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
                 <option value="">All</option>
                 {% for term in terms %}<option value="{{ term }}" {% if filters.term == term %}selected{% endif %}>{{ term }}</option>{% endfor %}
             </select>
         </label>
         <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Tone
-            <select name="sentiment" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+            <select name="sentiment" x-data @change="$el.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
                 <option value="">All</option>
                 {% for value, label in sentiments %}<option value="{{ value }}" {% if filters.sentiment == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
             </select>
         </label>
         <label class="flex items-center gap-2 text-xs font-semibold text-stone-500 uppercase tracking-wider">Type
-            <select name="kind" onchange="this.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
+            <select name="kind" x-data @change="$el.form.submit()" class="text-[13px] font-medium normal-case tracking-normal text-stone-800 border border-stone-200 rounded-lg px-2 py-1.5 bg-white">
                 <option value="">All</option>
                 {% for value, label in kinds %}<option value="{{ value }}" {% if filters.kind == value %}selected{% endif %}>{{ label }}s</option>{% endfor %}
             </select>
@@ -139,7 +139,7 @@
     {% if page.object_list %}
     <div class="space-y-3">
         {% for mention in page.object_list %}
-        <article class="bg-white border border-stone-200 rounded-xl p-4 {% if mention.status == 'new' %}border-l-4 border-l-orange-400{% endif %}">
+        <article id="mention-{{ mention.id }}" class="scroll-mt-20 bg-white border border-stone-200 rounded-xl p-4 {% if mention.status == 'new' %}border-l-4 border-l-orange-400{% endif %}">
             <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-500">
                 <span class="font-semibold text-stone-800">r/{{ mention.community }}</span>
                 <span>·</span>
@@ -149,7 +149,7 @@
                 <span class="px-2 py-0.5 rounded-full bg-stone-100 text-stone-600 font-medium">{{ mention.get_kind_display }}</span>
                 {% if mention.sentiment == "negative" %}<span class="px-2 py-0.5 rounded-full bg-red-50 text-red-700 font-medium">Negative</span>
                 {% elif mention.sentiment == "positive" %}<span class="px-2 py-0.5 rounded-full bg-green-50 text-green-700 font-medium">Positive</span>{% endif %}
-                {% for term in mention.matched_terms %}<span class="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-medium">{{ term }}</span>{% endfor %}
+                {% for term, icon in mention.term_labels %}<span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-medium">{% if icon %}<img src="{{ icon }}" alt="" width="14" height="14" loading="lazy" referrerpolicy="no-referrer" class="w-3.5 h-3.5 rounded-sm object-contain" x-data @error="$el.style.display='none'">{% endif %}{{ term }}</span>{% endfor %}
                 {% if not mention.matched_terms %}
                     {% if mention.source == "thread" %}<span class="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium" title="A reply in a discussion that mentions you. It does not repeat the name itself.">Reply in a thread about you</span>
                     {% else %}<span class="px-2 py-0.5 rounded-full bg-sky-50 text-sky-700 font-medium" title="Reddit's search matched this post, but the words are not in its title or text. They are usually in an image.">Found by Reddit search</span>{% endif %}
@@ -175,6 +175,15 @@
                 <a href="?thread={{ mention.thread_id }}" class="px-3 py-1.5 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:bg-stone-50">{{ mention.num_comments }} comment{{ mention.num_comments|pluralize }}</a>
                 {% endif %}
                 {% if can_triage %}
+                <form method="post" action="{% url 'reputation:set_upvoted' workspace_id=workspace.id mention_id=mention.id %}" class="contents">
+                    {% csrf_token %}
+                    <input type="hidden" name="next" value="{{ request.get_full_path }}">
+                    {% if mention.upvoted_at %}
+                    <button type="submit" name="upvoted" value="0" aria-pressed="true" title="Marked as upvoted{% if mention.upvoted_by %} by {{ mention.upvoted_by.display_name }}{% endif %} on {{ mention.upvoted_at|date:'j M Y' }}. Click to undo." class="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-red-700 bg-red-50 border border-red-200 rounded-full hover:bg-red-100 cursor-pointer"><svg class="flex-shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>Upvoted</button>
+                    {% else %}
+                    <button type="submit" name="upvoted" value="1" aria-pressed="false" title="Note for the team that you upvoted this on Reddit. It does not vote for you." class="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-stone-700 bg-white border border-stone-200 rounded-full hover:bg-stone-50 cursor-pointer"><svg class="flex-shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>Mark upvoted</button>
+                    {% endif %}
+                </form>
                 <form method="post" action="{% url 'reputation:set_status' workspace_id=workspace.id mention_id=mention.id %}" class="contents">
                     {% csrf_token %}
                     <input type="hidden" name="next" value="{{ request.get_full_path }}">
@@ -191,6 +200,8 @@
                     <input type="hidden" name="thread_id" value="{{ mention.thread_id }}">
                     <button type="submit" class="px-3 py-1.5 text-[13px] font-semibold text-stone-500 hover:text-stone-800 cursor-pointer" title="{% if mention.thread_is_muted %}Notify about new mentions in this discussion again{% else %}Stop notifications about this discussion. Its mentions are still collected.{% endif %}">{% if mention.thread_is_muted %}Unmute thread{% else %}Mute thread{% endif %}</button>
                 </form>
+                {% elif mention.upvoted_at %}
+                <span class="inline-flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-semibold text-red-700"><svg class="flex-shrink-0" width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78L12 21.23l8.84-8.84a5.5 5.5 0 0 0 0-7.78z"/></svg>Upvoted</span>
                 {% endif %}
             </div>
         </article>

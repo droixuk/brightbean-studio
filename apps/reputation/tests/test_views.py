@@ -1,5 +1,6 @@
 """The Reputation page and its settings."""
 
+import re
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -141,6 +142,51 @@ def test_the_return_address_cannot_leave_the_page(owner_client, workspace, monit
     for target in ("https://evil.example/", "//evil.example/", "/workspace/other/"):
         response = owner_client.post(url, {"status": "reviewed", "next": target})
         assert response["Location"] == _url("index", workspace)
+
+
+def test_a_mention_can_be_marked_upvoted_and_back(owner_client, owner, workspace, monitor):
+    mention = _mention(workspace, "t3_p1")
+    other = _mention(workspace, "t3_p2", title="Not this one")
+    url = _url("set_upvoted", workspace, mention_id=mention.id)
+
+    response = owner_client.post(url, {"upvoted": "1", "next": _url("index", workspace) + "?status=all"})
+    assert response.url == _url("index", workspace) + f"?status=all#mention-{mention.id}"
+    mention.refresh_from_db()
+    assert mention.upvoted_at is not None and mention.upvoted_by == owner
+    # It still waits for someone to deal with it.
+    assert mention.status == "new"
+
+    page = owner_client.get(_url("index", workspace), {"status": "upvoted"})
+    assert [m.pk for m in page.context["page"].object_list] == [mention.pk]
+    assert ("upvoted", "Upvoted", 1) in page.context["tabs"]
+    assert ("all", "All", 2) in page.context["tabs"]
+    assert other.upvoted_at is None
+
+    owner_client.post(url, {"upvoted": "0"})
+    mention.refresh_from_db()
+    assert mention.upvoted_at is None and mention.upvoted_by is None
+
+
+def test_terms_carry_the_logo_of_their_site(owner_client, workspace, monitor):
+    monitor.domain_icons = {
+        "acme.example": {"url": "https://acme.example/i.png", "checked_at": "2026-06-01T12:00:00+00:00"}
+    }
+    monitor.save()
+    _mention(workspace, "t3_p1", matched_terms=["acme", "old-term"])
+
+    page = owner_client.get(_url("index", workspace))
+
+    assert page.context["page"].object_list[0].term_labels == [("acme", "https://acme.example/i.png"), ("old-term", "")]
+    assert page.content.decode().count('src="https://acme.example/i.png"') == 1
+
+
+def test_the_page_has_no_inline_event_handlers(owner_client, workspace, monitor):
+    # The Content Security Policy blocks them in production, without a word.
+    _mention(workspace, "t3_p1")
+    for name in ("index", "settings"):
+        html = owner_client.get(_url(name, workspace)).content.decode()
+        main = html[html.index("<main") :]
+        assert not re.search(r"\son(change|click|submit|input|error|load)=", main), name
 
 
 def test_mark_all_reviewed_follows_the_filters(owner_client, workspace, monitor):
@@ -292,6 +338,9 @@ def test_a_viewer_can_read_but_not_act_or_configure(viewer_client, workspace, mo
     assert (
         viewer_client.post(_url("set_status", workspace, mention_id=mention.id), {"status": "reviewed"}).status_code
         == 403
+    )
+    assert (
+        viewer_client.post(_url("set_upvoted", workspace, mention_id=mention.id), {"upvoted": "1"}).status_code == 403
     )
     assert viewer_client.post(_url("mute_thread", workspace), {"thread_id": "t3_p1"}).status_code == 403
     assert viewer_client.post(_url("check_now", workspace)).status_code == 403
