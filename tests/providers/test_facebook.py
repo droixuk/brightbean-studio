@@ -389,7 +389,7 @@ def test_get_profile_uses_user_safe_fields():
     assert profile.platform_id == "user-1"
     assert profile.name == "User One"
     assert profile.avatar_url == "https://example.com/user.jpg"
-    assert profile.follower_count == 0
+    assert profile.follower_count is None
     provider._request.assert_called_once_with(
         "GET",
         "https://graph.facebook.com/v25.0/me",

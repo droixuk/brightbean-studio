@@ -66,6 +66,19 @@ class TestCheckSocialAccountHealth:
         assert account.last_error == ""
 
     @patch("providers.get_provider")
+    def test_follower_total_survives_a_profile_without_one(self, mock_get_provider, connected_account):
+        connected_account.follower_count = 822
+        connected_account.save()
+        mock_get_provider.return_value = MagicMock(
+            get_profile=MagicMock(return_value=_profile(name="Renamed", follower_count=None))
+        )
+
+        check_social_account_health.now(str(connected_account.id))
+
+        connected_account.refresh_from_db()
+        assert (connected_account.follower_count, connected_account.account_name) == (822, "Renamed")
+
+    @patch("providers.get_provider")
     def test_instagram_health_check_passes_selected_ig_user_id(self, mock_get_provider, workspace):
         account = SocialAccount.objects.create(
             workspace=workspace,

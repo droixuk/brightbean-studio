@@ -59,7 +59,10 @@ def _is_location(account) -> bool:
 def _tabs(account, perms) -> list[dict[str, str]]:
     tabs = [("overview", "Overview"), ("queue", "Queue"), ("posts", "Posts")]
     if perms["view_analytics"]:
-        tabs += [("analytics", "Analytics"), ("audience", "Audience")]
+        if tab_context.has_analytics(account):
+            tabs.append(("analytics", "Analytics"))
+        if tab_context.has_audience(account):
+            tabs.append(("audience", "Audience"))
     if _is_location(account):
         tabs.append(("business", "Business profile"))
     return [{"key": key, "label": label} for key, label in tabs]

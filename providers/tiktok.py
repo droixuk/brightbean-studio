@@ -285,7 +285,6 @@ class TikTokProvider(SocialProvider):
             platform_id=user.get("open_id", ""),
             name=user.get("display_name", ""),
             avatar_url=user.get("avatar_url"),
-            follower_count=0,
             extra={"union_id": user.get("union_id")},
         )
 

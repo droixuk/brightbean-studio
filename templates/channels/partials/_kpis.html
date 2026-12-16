@@ -15,12 +15,12 @@ the parent grid). Context: account, kpi (services.kpi_cards).
 <div class="rounded-xl border border-stone-200 bg-white p-4 flex flex-col justify-between gap-2" data-kpi="followers">
     <div class="text-xs font-semibold text-stone-500">{% if account.platform == "youtube" %}Subscribers{% else %}Followers{% endif %}</div>
     <div class="flex items-end justify-between gap-2">
-        <span class="text-2xl font-bold tracking-tight text-stone-900 leading-none">{{ kpi.followers|fmt_metric }}</span>
+        <span class="text-2xl font-bold tracking-tight text-stone-900 leading-none">{% if kpi.followers %}{{ kpi.followers|fmt_metric }}{% else %}—{% endif %}</span>
         {% if kpi.growth and kpi.growth.available and kpi.growth.value %}
         <span class="text-xs font-semibold {% if kpi.growth.value > 0 %}text-green-700{% else %}text-stone-500{% endif %}" title="New in the last 28 days">{% if kpi.growth.value > 0 %}+{% endif %}{{ kpi.growth.value|fmt_metric }}</span>
         {% endif %}
     </div>
-    <div class="text-[11px] text-stone-400">{% if kpi.growth and kpi.growth.available %}Last 28 days{% else %}Current total{% endif %}</div>
+    <div class="text-[11px] text-stone-400">{% if not kpi.followers %}No total received yet{% elif kpi.growth and kpi.growth.available %}Last 28 days{% else %}Current total{% endif %}</div>
 </div>
 {% endif %}
 {% for card in kpi.cards %}

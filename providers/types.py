@@ -72,7 +72,8 @@ class AccountProfile:
     name: str
     handle: str | None = None
     avatar_url: str | None = None
-    follower_count: int = 0
+    # None: this call does not report a total (which is not the same as 0).
+    follower_count: int | None = None
     extra: dict = field(default_factory=dict)
 
 

@@ -1179,6 +1179,9 @@ def _create_or_update_account(
     if platform == PlatformCredential.Platform.GOOGLE_BUSINESS:
         analytics_defaults = _google_business_defaults(profile)
 
+    if profile.follower_count is not None:
+        analytics_defaults["follower_count"] = profile.follower_count
+
     account, created = SocialAccount.objects.update_or_create(
         workspace_id=workspace_id,
         platform=platform,
@@ -1188,7 +1191,6 @@ def _create_or_update_account(
             "account_name": profile.name,
             "account_handle": profile.handle or "",
             "avatar_url": profile.avatar_url or "",
-            "follower_count": profile.follower_count,
             "oauth_access_token": access_token,
             "oauth_refresh_token": refresh_token or "",
             "token_expires_at": token_expires_at,

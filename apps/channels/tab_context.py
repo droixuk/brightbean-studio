@@ -149,6 +149,18 @@ def _posts(request, account, ctx: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def has_analytics(account) -> bool:
+    """Whether the Analytics tab can show numbers for this platform.
+
+    A platform an admin has switched off keeps its tab: that notice is the one
+    somebody can act on.
+    """
+    from apps.analytics import services
+
+    verdict = services.analytics_availability(account.platform)
+    return verdict is None or verdict.cause == services.CAUSE_DISABLED
+
+
 def _analytics(request, account, ctx: dict[str, Any]) -> dict[str, Any]:
     from apps.analytics import services
     from apps.analytics.models import AccountInsightsSnapshot
@@ -204,6 +216,24 @@ def _analytics(request, account, ctx: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Audience
 # ---------------------------------------------------------------------------
+
+
+def has_audience(account) -> bool:
+    """Whether the Audience tab has, or can come to have, something to show.
+
+    Platforms we read demographics from always qualify: before the first sync
+    the tab says what to expect. Any other platform qualifies once follower
+    numbers have been stored for the account. The rest (a Google location has
+    no followers, Reddit reports nothing) would only ever show empty cards.
+    """
+    from apps.analytics.channel_insights import Kind
+    from apps.analytics.channel_sync import PLATFORM_KINDS
+    from apps.analytics.metrics import ACCOUNT_ONLY
+    from apps.analytics.models import AccountInsightsSnapshot
+
+    if Kind.DEMOGRAPHICS in PLATFORM_KINDS.get(account.platform, ()):
+        return True
+    return AccountInsightsSnapshot.objects.filter(social_account=account, metric_key__in=ACCOUNT_ONLY).exists()
 
 
 def _flag(code: str) -> str:

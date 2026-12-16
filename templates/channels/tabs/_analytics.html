@@ -26,7 +26,7 @@ re-draws. x-init re-draws the chart whenever this tab is swapped in.
     {% else %}
         <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div class="flex items-center gap-5">
-                {% if active_account.platform != "youtube" %}
+                {% if active_account.platform != "youtube" and active_account.follower_count %}
                 <div>
                     <div class="text-[11px] font-semibold uppercase tracking-wide text-stone-400">Followers</div>
                     <div class="a-mono text-[15px] font-bold text-stone-900">{{ active_account.follower_count|intcomma }}</div>
