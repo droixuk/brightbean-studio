@@ -106,7 +106,6 @@ class DevtoProvider(SocialProvider):
             name=data.get("name") or username,
             handle=username,
             avatar_url=data.get("profile_image_90") or data.get("profile_image"),
-            follower_count=0,  # not exposed by the /users/me endpoint
             extra=data,
         )
 

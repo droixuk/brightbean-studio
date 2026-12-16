@@ -8,8 +8,10 @@ import pytest
 from django.urls import reverse
 from django.utils import timezone
 
+from apps.analytics.models import AccountInsightsSnapshot
 from apps.calendar.models import PostingSlot
 from apps.composer.models import PlatformPost
+from apps.social_accounts.models import AnalyticsPlatformConfig
 
 pytestmark = pytest.mark.django_db
 
@@ -142,6 +144,55 @@ class TestTabs:
         assert response.status_code == 200
         build.assert_called_once()
         assert build.call_args.args[0] == "posts"
+
+    @pytest.mark.parametrize("platform", ["instagram", "facebook", "threads", "youtube"])
+    def test_audience_tab_where_the_platform_shares_its_audience(
+        self, client, member, make_account, page_url, platform
+    ):
+        client.force_login(member("manager"))
+        assert "?tab=audience" in client.get(page_url(make_account(platform))).content.decode()
+
+    @pytest.mark.parametrize("platform", ["google_business", "linkedin_company", "tiktok"])
+    def test_no_audience_tab_without_audience_data(self, client, member, make_account, page_url, platform):
+        client.force_login(member("manager"))
+        account = make_account(platform)
+        body = client.get(page_url(account)).content.decode()
+        assert "?tab=analytics" in body
+        assert "?tab=audience" not in body
+        # An old link still lands somewhere useful.
+        assert 'data-tab="overview"' in client.get(page_url(account, tab="audience")).content.decode()
+
+    def test_neither_tab_where_the_platform_reports_nothing(self, client, member, make_account, page_url):
+        client.force_login(member("manager"))
+        account = make_account("reddit")
+        body = client.get(page_url(account)).content.decode()
+        assert "?tab=analytics" not in body and "?tab=audience" not in body
+        assert 'data-tab="overview"' in client.get(page_url(account, tab="analytics")).content.decode()
+
+    def test_analytics_tab_stays_when_an_admin_switched_it_off(self, client, member, make_account, page_url):
+        client.force_login(member("manager"))
+        AnalyticsPlatformConfig.objects.update_or_create(platform="facebook", defaults={"is_enabled": False})
+        assert "?tab=analytics" in client.get(page_url(make_account("facebook"))).content.decode()
+
+    def test_no_follower_figure_without_a_total(self, client, member, make_account, page_url):
+        client.force_login(member("manager"))
+        account = make_account("google_business")
+        AccountInsightsSnapshot.objects.create(
+            social_account=account, metric_key="profile_views", date=timezone.now().date(), value=5
+        )
+        body = client.get(page_url(account, tab="analytics", partial="1")).content.decode()
+        assert "Followers" not in body
+        account.follower_count = 1234
+        account.save()
+        assert "1,234" in client.get(page_url(account, tab="analytics", partial="1")).content.decode()
+
+    def test_audience_tab_appears_once_followers_are_stored(self, client, member, make_account, page_url):
+        client.force_login(member("manager"))
+        account = make_account("tiktok")
+        AccountInsightsSnapshot.objects.create(
+            social_account=account, metric_key="followers", date=timezone.now().date(), value=120
+        )
+        assert "?tab=audience" in client.get(page_url(account)).content.decode()
 
     def test_business_tab_only_for_locations(self, client, member, make_account, page_url):
         client.force_login(member("viewer"))

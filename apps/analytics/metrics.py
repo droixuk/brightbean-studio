@@ -69,9 +69,10 @@ PLATFORM_METRICS: dict[str, list[str]] = {
     "tiktok": ["views", "likes", "comments", "shares", "followers", "engagement"],
     # Bluesky / AT Protocol post aggregates: like, repost, reply counts (no impressions/views).
     "bluesky": ["likes", "reposts", "replies", "follows"],
-    # Threads insights: views, likes, replies, reposts; account follower growth.
+    # Threads insights: views, likes, replies, reposts. There is no daily
+    # new-followers figure; growth comes from the totals below.
     # ``followers`` is the daily total snapshotted by the channel-insights sync.
-    "threads": ["views", "likes", "replies", "reposts", "follows", "followers"],
+    "threads": ["views", "likes", "replies", "reposts", "followers"],
     # Pinterest pin analytics: impressions, saves, pin clicks, outbound clicks, engagement.
     "pinterest": ["impressions", "saves", "clicks", "outbound", "engagement"],
     # Google Business Profile Performance API: daily profile views (maps +
