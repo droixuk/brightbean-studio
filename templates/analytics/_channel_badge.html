@@ -1,0 +1,17 @@
+{# A channel's avatar with its platform icon, and its name. Context: acc; size (px, default 28); sub (optional second line). #}
+<span style="display: inline-flex; align-items: center; gap: 10px; min-width: 0;">
+    <span class="relative flex-shrink-0">
+        {% if acc.avatar_url %}
+            <img src="{{ acc.avatar_url }}" alt="" style="width: {{ size|default:28 }}px; height: {{ size|default:28 }}px; border-radius: 50%; object-fit: cover;">
+        {% else %}
+            <span style="width: {{ size|default:28 }}px; height: {{ size|default:28 }}px; border-radius: 50%; background: var(--neutral-200); display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 0.75rem; color: var(--text-secondary);">{{ acc.account_name|make_list|first|upper }}</span>
+        {% endif %}
+        <span class="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-white rounded-full flex items-center justify-center">
+            {% include "partials/_platform_icon.html" with platform=acc.platform size="sm" %}
+        </span>
+    </span>
+    <span style="min-width: 0;">
+        <span style="display: block; font-size: 0.8125rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ acc.account_name }}</span>
+        {% if sub %}<span style="display: block; font-size: 0.6875rem; font-weight: 400; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ sub }}</span>{% endif %}
+    </span>
+</span>

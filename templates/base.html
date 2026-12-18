@@ -1004,10 +1004,12 @@
             }
             var canvas = document.getElementById('analytics-area-chart');
             if (!canvas) return;
-            var data, labels;
+            var data, labels, previous = null;
             try {
                 data = JSON.parse(canvas.dataset.series || '[]');
                 labels = JSON.parse(canvas.dataset.labels || '[]');
+                /* The all-channels overview also draws the period before. */
+                if (canvas.dataset.previous) previous = JSON.parse(canvas.dataset.previous);
             } catch (e) { return; }
             var color = '#F97316';
             if (window._bbHeroChart) { window._bbHeroChart.destroy(); }
@@ -1020,11 +1022,24 @@
             }
             gradient.addColorStop(0, hexToRgba(color, 0.28));
             gradient.addColorStop(1, hexToRgba(color, 0.0));
+            var comparison = previous ? [{
+                label: canvas.dataset.previousLabel || 'Previous period',
+                data: previous,
+                borderColor: '#A8A29E',
+                borderDash: [6, 4],
+                borderWidth: 1.5,
+                fill: false,
+                tension: 0.32,
+                pointRadius: 0,
+                pointHoverRadius: 4,
+                pointHoverBackgroundColor: '#A8A29E',
+            }] : [];
             window._bbHeroChart = new Chart(ctx, {
                 type: 'line',
                 data: {
                     labels: labels,
                     datasets: [{
+                        label: canvas.dataset.seriesLabel || '',
                         data: data,
                         borderColor: color,
                         backgroundColor: gradient,
@@ -1038,7 +1053,7 @@
                         pointHoverRadius: 4,
                         pointHoverBackgroundColor: color,
                         borderWidth: 2,
-                    }],
+                    }].concat(comparison),
                 },
                 options: {
                     responsive: true,
