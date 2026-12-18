@@ -254,6 +254,37 @@ _COVER_FRAME_MS_DESCRIPTION = (
 )
 
 
+class GoogleBusinessSettings(Schema):
+    """A Google Business Profile post's type and button (the composer's "Post settings" panel).
+
+    An update can carry a button; an event adds a title and dates; an offer
+    has a title, dates and optionally a coupon code, a redeem link and terms,
+    but no button. A field that does not apply to the type is refused (422).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["update", "event", "offer"] | None = Field(None, description="Default ``update``.")
+    button: Literal["book", "order", "shop", "learn_more", "sign_up", "call"] | None = Field(
+        None,
+        description="The button under an update or event; ``shop`` is shown as Buy. null: no button.",
+    )
+    button_url: str | None = Field(
+        None, description="The full http(s) link the button opens. Required unless the button is ``call``."
+    )
+    title: str | None = Field(None, description="Event or offer title (required for those): up to 58 characters.")
+    start_date: str | None = Field(None, description="Event or offer start, ``YYYY-MM-DD`` (required for those).")
+    start_time: str | None = Field(None, description="``HH:MM``; default 00:00.")
+    end_date: str | None = Field(None, description="Event or offer end, ``YYYY-MM-DD`` (required for those).")
+    end_time: str | None = Field(None, description="``HH:MM``; default 23:59.")
+    coupon_code: str | None = Field(None, description="Offer only: up to 58 characters.")
+    redeem_url: str | None = Field(None, description="Offer only: the full http(s) link where it is redeemed.")
+    terms: str | None = Field(None, description="Offer only: terms and conditions.")
+
+    def as_settings_data(self) -> dict:
+        return self.model_dump(exclude_none=True)
+
+
 class CreatePostRequest(Schema):
     """Create a draft or directly schedule a post against one account.
 
@@ -332,6 +363,13 @@ class CreatePostRequest(Schema):
     )
     post_type: str | None = Field(None, description=_POST_TYPE_DESCRIPTION)
     cover_frame_ms: int | None = Field(None, ge=0, strict=True, description=_COVER_FRAME_MS_DESCRIPTION)
+    google_business: GoogleBusinessSettings | None = Field(
+        None,
+        description=(
+            "Post type and button; only for a Google Business Profile ``social_account_id``. "
+            'A "Learn more" button: ``{"button": "learn_more", "button_url": "https://…"}``.'
+        ),
+    )
 
     def post_settings_data(self) -> dict:
         """``post_type`` / ``cover_frame_ms`` when given; on create ``null`` means not set."""
@@ -379,6 +417,15 @@ class UpdatePostRequest(Schema):
         description=(
             _COVER_FRAME_MS_DESCRIPTION + " Applies to the post's Instagram accounts; 422 when it has none. "
             "Omit to leave it as it is; null removes it (first frame)."
+        ),
+    )
+    google_business: GoogleBusinessSettings | None = Field(
+        None,
+        description=(
+            "Replace the type and button of the post's Google Business Profile accounts (422 when it has "
+            'none). The object replaces the stored settings as a whole: ``{"type": "update"}`` removes a '
+            "button. Omit (or send null) to leave them as they are. A post that is already published is "
+            "not changed on Google."
         ),
     )
 
@@ -590,6 +637,9 @@ class PlatformPostSummary(Schema):
         None, description="Instagram only: the Reel cover frame in ms from the start; null is the first frame."
     )
     youtube: YouTubeVideoInfo | None = Field(None, description="YouTube accounts only: settings and video state.")
+    google_business: GoogleBusinessSettings | None = Field(
+        None, description="Google Business Profile accounts only: the post's type and button."
+    )
 
     @field_serializer("scheduled_at", "published_at")
     def _serialize_dt(self, value: dt.datetime | None) -> str | None:
@@ -597,6 +647,7 @@ class PlatformPostSummary(Schema):
 
     @classmethod
     def from_platform_post(cls, pp: PlatformPost) -> PlatformPostSummary:
+        from apps.composer.google_business import api_google_business_settings
         from apps.composer.post_settings import api_post_settings
 
         return cls(
@@ -611,6 +662,9 @@ class PlatformPostSummary(Schema):
             publish_error=pp.publish_error or "",
             permalink=pp.permalink or "",
             youtube=YouTubeVideoInfo.from_platform_post(pp) if pp.social_account.platform == "youtube" else None,
+            google_business=GoogleBusinessSettings(**api_google_business_settings(pp.platform_extra))
+            if pp.social_account.platform == "google_business"
+            else None,
         )
 
 

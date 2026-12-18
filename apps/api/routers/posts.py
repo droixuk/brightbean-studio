@@ -43,6 +43,7 @@ from apps.api.schemas import (
     YouTubeSyncResponse,
     YouTubeSyncResult,
 )
+from apps.composer.google_business import GoogleBusinessSettingsError, updated_google_business_extra
 from apps.composer.models import Post
 from apps.composer.post_settings import INSTAGRAM_PLATFORMS, PostSettingsError, updated_post_settings
 from apps.composer.services import (
@@ -212,6 +213,15 @@ def create(request, payload: CreatePostRequest):
         try:
             platform_extra = updated_post_settings(social_account, platform_extra, post_settings)
         except PostSettingsError as exc:
+            raise HttpError(422, str(exc)) from exc
+
+    # Google Business post type and button (DROIX): the composer panel's rules.
+    if payload.google_business is not None:
+        try:
+            platform_extra = updated_google_business_extra(
+                social_account, platform_extra, payload.google_business.as_settings_data()
+            )
+        except GoogleBusinessSettingsError as exc:
             raise HttpError(422, str(exc)) from exc
 
     # ---- Atomic claim-first idempotency. Three early-out branches
@@ -421,6 +431,22 @@ def update(request, post_id: uuid.UUID, payload: UpdatePostRequest):
             try:
                 new_extras[pp.id] = (pp, updated_post_settings(pp.social_account, base, data))
             except PostSettingsError as exc:
+                raise HttpError(422, str(exc)) from exc
+
+    # Google Business post type and button (DROIX): replaces the block on each
+    # Google Business child, on top of whatever the steps above produced.
+    if payload.google_business is not None:
+        gbp_children = [pp for pp in post.platform_posts.all() if pp.social_account.platform == "google_business"]
+        if not gbp_children:
+            raise HttpError(
+                422, "google_business settings were sent, but this post has no Google Business Profile account."
+            )
+        gbp_data = payload.google_business.as_settings_data()
+        for pp in gbp_children:
+            base = new_extras[pp.id][1] if pp.id in new_extras else pp.platform_extra
+            try:
+                new_extras[pp.id] = (pp, updated_google_business_extra(pp.social_account, base, gbp_data))
+            except GoogleBusinessSettingsError as exc:
                 raise HttpError(422, str(exc)) from exc
 
     with transaction.atomic():
