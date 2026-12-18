@@ -67,17 +67,42 @@ software DROIX buys and builds, and the servers and domains it all runs on.
   `social.droix.ai` straight to the app container on port 8000; the repository's `Caddyfile` and
   `docker-compose.prod.yml` are **not** used in production.
 - The Coolify compose file **pins a commit**: the build context URL is
-  `https://github.com/droixuk/brightbean-studio.git#<commit>` in three places (migrate, app, worker).
-  To ship: push to `origin`, change that hash to the new commit in all three, redeploy.
+  `https://github.com/droixuk/brightbean-studio.git#<commit>` in three places (migrate, app, worker),
+  each followed by `image: 'brightbean-studio:<first 12 characters of the commit>'`.
+  To ship: push to `origin`, change the hash and the image tag in all three, redeploy.
+  Those three services also carry `pull_policy: build`. Keep it: since Coolify 4.7.9 a deploy
+  pulls images first, and `brightbean-studio:<sha>` exists only on the server, so without it
+  every redeploy fails with "pull access denied for brightbean-studio".
 - Production config is the env block in that compose file (`DJANGO_SETTINGS_MODULE=config.settings.production`,
   `APP_URL`, `ALLOWED_HOSTS`, …), not this repo. A copy of the compose file is taken before every
   edit and kept on the server under `~/recovery/`.
 - Platform credentials (`PLATFORM_*`, webhook tokens) are referenced in the compose file as
   `'${NAME}'` and their values stored as encrypted Coolify environment variables, set through the
   Coolify API. Never write a secret value into the compose file, this repo or a commit message.
-- Configured so far: Facebook, Instagram, Threads (one Meta app), YouTube and Google Business
-  Profile (one Google OAuth client, External / In production). LinkedIn awaits its API approval;
-  outgoing email is not configured yet.
+- Configured so far: Facebook, Instagram, Threads (one Meta app), YouTube (one Google OAuth
+  client, External / In production), TikTok (sandbox keys) and LinkedIn (one Community
+  Management API app, Development tier, as `PLATFORM_LINKEDIN_COMPANY_*`; personal profiles
+  reuse it) and Reddit (through Composio, because Reddit gives no new Data API access:
+  `PLATFORM_REDDIT_COMPOSIO_API_KEY` is a Composio project key and every Reddit request counts
+  against that Composio plan; see the README's "Reddit" section) and Discord (one Discord
+  application, `PLATFORM_DISCORD_CLIENT_ID` / `_SECRET`; posts only, each connected channel is
+  a webhook, no bot; see the README's "Discord" section). Outgoing email is not
+  configured yet. Waiting on the platforms' approval:
+  - **Google Business Profile**: same Google client, but the Business Profile APIs have a quota
+    of 0 until Google approves the API access application (approved = 300 QPM in Cloud Console).
+    The application's website must match the Business Profile's website exactly.
+  - **LinkedIn**: Standard tier is a separate request (My Apps > Products) with a screen
+    recording of the OAuth flow and a post to the Page, plus test credentials for reviewers.
+  - **Instagram DMs**: `instagram_manage_messages` needs Meta App Review (Advanced Access).
+  - **TikTok**: production app submitted for review. When approved, swap the sandbox keys for the
+    production `PLATFORM_TIKTOK_CLIENT_KEY` / `_SECRET` (sandbox tokens stop working, so accounts
+    reconnect), then apply for the Content Posting audit.
+- TikTok before the audit passes: posts must be "Only you" **and** the TikTok account itself
+  must be set to Private (error `unaudited_client_can_only_post_to_private_accounts`). Business
+  accounts cannot be private, so sandbox tests and the review demo use a private personal test
+  account, which must also be listed under the sandbox's Target users (else `non_sandbox_target`).
+  Disconnecting in BrightBean does not make TikTok show the consent screen again: remove the
+  app's access in the TikTok account's settings and use a private window.
 - Redeploying, editing the Coolify compose, and anything that writes to the production database need
   the user's go-ahead in the current conversation. Reading logs and running read-only checks do not.
 
