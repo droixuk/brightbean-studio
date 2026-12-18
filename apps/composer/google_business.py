@@ -184,3 +184,168 @@ def google_business_summary(extra: dict | None) -> str:
     if start == end:
         return f"{label} · {fmt(start)}"
     return f"{label} · {fmt(start)} – {fmt(end)}"
+
+
+# ----------------------------------------------------------------------
+# Agent API and MCP (DROIX)
+#
+# The same settings as the composer's panel, under names an API client can
+# guess: ``{"type": "update", "button": "learn_more", "button_url": "https://…"}``.
+# REST and MCP both go through ``updated_google_business_extra``, which hands
+# the values to ``parse_google_business_extra``, so the rules cannot drift
+# from the composer's.
+# ----------------------------------------------------------------------
+
+API_TYPES = {"update": "STANDARD", "event": "EVENT", "offer": "OFFER"}
+API_BUTTONS = tuple(cta_type.lower() for cta_type in CTA_TYPES)
+# API field -> (the composer panel's field, the platform_extra key).
+_API_FIELDS = {
+    "button": ("cta_type", "cta_type"),
+    "button_url": ("cta_url", "cta_url"),
+    "title": ("event_title", "event_title"),
+    "start_date": ("start_date", "event_start_date"),
+    "start_time": ("start_time", "event_start_time"),
+    "end_date": ("end_date", "event_end_date"),
+    "end_time": ("end_time", "event_end_time"),
+    "coupon_code": ("offer_coupon_code", "offer_coupon_code"),
+    "redeem_url": ("offer_redeem_url", "offer_redeem_url"),
+    "terms": ("offer_terms", "offer_terms"),
+}
+API_FIELD_NAMES = ("type", *_API_FIELDS)
+_SCHEDULE_FIELDS = ("title", "start_date", "start_time", "end_date", "end_time")
+_FIELDS_BY_TYPE = {
+    "update": ("button", "button_url"),
+    "event": ("button", "button_url", *_SCHEDULE_FIELDS),
+    "offer": (*_SCHEDULE_FIELDS, "coupon_code", "redeem_url", "terms"),
+}
+
+
+class GoogleBusinessSettingsError(ValueError):
+    """``google_business`` settings a post can't take; the message says why."""
+
+
+def extra_from_api(data: Mapping) -> dict:
+    """The API-shaped ``data`` as validated ``platform_extra`` keys.
+
+    Stricter than the composer in one way: a field that does not apply to the
+    post type (a button on an offer, dates on an update) is refused instead of
+    dropped, so a client is never told a setting was stored when it was not.
+    """
+    if not isinstance(data, Mapping):
+        raise GoogleBusinessSettingsError("google_business must be an object.")
+    unknown = sorted(set(data) - set(API_FIELD_NAMES))
+    if unknown:
+        raise GoogleBusinessSettingsError(
+            f"Unknown google_business field(s): {', '.join(unknown)}. Use {', '.join(API_FIELD_NAMES)}."
+        )
+    given = {name: value for name, value in data.items() if value is not None}
+    for name, value in given.items():
+        if not isinstance(value, str):
+            raise GoogleBusinessSettingsError(f"google_business.{name} must be a string.")
+    given = {name: value.strip() for name, value in given.items() if value.strip()}
+
+    post_type = given.pop("type", "update").lower()
+    if post_type not in API_TYPES:
+        raise GoogleBusinessSettingsError(
+            f"google_business.type must be one of {', '.join(API_TYPES)}; got {post_type!r}."
+        )
+    misplaced = [name for name in given if name not in _FIELDS_BY_TYPE[post_type]]
+    if misplaced:
+        raise GoogleBusinessSettingsError(
+            f"{', '.join(misplaced)} cannot be set on a Google Business {post_type} post "
+            f"(it takes {', '.join(_FIELDS_BY_TYPE[post_type])})."
+        )
+
+    button = given.get("button", "").lower()
+    if button:
+        if button not in API_BUTTONS:
+            raise GoogleBusinessSettingsError(
+                f"google_business.button must be one of {', '.join(API_BUTTONS)}; got {button!r}."
+            )
+        if button == "call" and "button_url" in given:
+            raise GoogleBusinessSettingsError("A call button takes no button_url: it dials the listing's phone number.")
+        if button != "call" and "button_url" not in given:
+            raise GoogleBusinessSettingsError(
+                f"google_business.button_url is required with the {button} button: the link it opens."
+            )
+    elif "button_url" in given:
+        raise GoogleBusinessSettingsError(
+            f"google_business.button_url was sent without a button; set button to one of {', '.join(API_BUTTONS)}."
+        )
+
+    form = {"gbp_topic_type_api": API_TYPES[post_type]}
+    for name, value in given.items():
+        form[f"gbp_{_API_FIELDS[name][0]}_api"] = value
+    extra, errors = parse_google_business_extra(form, "api")
+    if errors:
+        raise GoogleBusinessSettingsError(" ".join(errors))
+    return extra
+
+
+def updated_google_business_extra(account, existing_extra: Mapping | None, data: Mapping) -> dict:
+    """``existing_extra`` with its Google Business post settings replaced by ``data``.
+
+    The whole block is replaced, as when the composer's panel is saved: a
+    setting left out of ``data`` is removed. Keys the block does not own
+    (``post_type``, ``language_code`` …) are kept.
+    """
+    if getattr(account, "platform", "") != "google_business":
+        display = getattr(account, "get_platform_display", None)
+        label = display() if callable(display) else str(getattr(account, "platform", ""))
+        raise GoogleBusinessSettingsError(
+            f"google_business settings only apply to Google Business Profile accounts, not {label}."
+        )
+    return merge_google_business_extra(dict(existing_extra or {}), extra_from_api(data))
+
+
+def api_google_business_settings(extra: Mapping | None) -> dict:
+    """The stored settings in API shape; every field present, ``None`` when unset."""
+    extra = extra or {}
+    names = {topic_type: name for name, topic_type in API_TYPES.items()}
+    out: dict = {"type": names.get(str(extra.get("topic_type") or "STANDARD").upper(), "update")}
+    for name, (_form_field, key) in _API_FIELDS.items():
+        value = extra.get(key)
+        value = value if isinstance(value, str) and value else None
+        out[name] = value.lower() if value and name == "button" else value
+    return out
+
+
+def json_schema() -> dict:
+    """``google_business`` as a JSON Schema property (for MCP tools)."""
+
+    def text(description: str) -> dict:
+        return {"type": ["string", "null"], "description": description}
+
+    return {
+        "type": ["object", "null"],
+        "description": (
+            "Google Business Profile accounts only: the post's type and button. "
+            'For a "Learn more" button send {"button": "learn_more", "button_url": "https://…"}. '
+            "The object replaces the stored settings as a whole."
+        ),
+        "properties": {
+            "type": {
+                "type": ["string", "null"],
+                "enum": [*API_TYPES, None],
+                "description": "update (default), event or offer.",
+            },
+            "button": {
+                "type": ["string", "null"],
+                "enum": [*API_BUTTONS, None],
+                "description": (
+                    "The button under an update or event: learn_more, book, order, shop (shown as Buy), "
+                    "sign_up or call. An offer takes none."
+                ),
+            },
+            "button_url": text("The full http(s) link the button opens. Required unless the button is call."),
+            "title": text(f"Event or offer title, required for those: up to {EVENT_TITLE_MAX_LENGTH} characters."),
+            "start_date": text("Event or offer start, YYYY-MM-DD. Required for those."),
+            "start_time": text(f"HH:MM, optional (default {DEFAULT_START_TIME})."),
+            "end_date": text("Event or offer end, YYYY-MM-DD. Required for those."),
+            "end_time": text(f"HH:MM, optional (default {DEFAULT_END_TIME})."),
+            "coupon_code": text(f"Offer only: up to {COUPON_CODE_MAX_LENGTH} characters."),
+            "redeem_url": text("Offer only: the full http(s) link where the offer is redeemed."),
+            "terms": text("Offer only: terms and conditions."),
+        },
+        "additionalProperties": False,
+    }

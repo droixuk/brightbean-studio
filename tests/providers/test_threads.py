@@ -82,3 +82,61 @@ class TestRefreshToken:
             "grant_type": "th_refresh_token",
             "access_token": "current-long-lived",
         }
+
+
+class TestPublishPermalink:
+    """``threads_publish`` returns only an id, so the link is read back."""
+
+    @patch.object(ThreadsProvider, "_request")
+    def test_a_text_thread_comes_back_with_its_link(self, mock_request):
+        from providers.types import PostType, PublishContent
+
+        mock_request.side_effect = [
+            _response({"id": "container-1"}),
+            _response({"id": "thread-1"}),
+            _response({"id": "thread-1", "permalink": "https://www.threads.com/@acme/post/AbC"}),
+        ]
+
+        result = ThreadsProvider(CREDENTIALS).publish_post(
+            "token", PublishContent(text="Hello", post_type=PostType.TEXT, extra={"user_id": "1"})
+        )
+
+        assert result.platform_post_id == "thread-1"
+        assert result.url == "https://www.threads.com/@acme/post/AbC"
+        method, url = mock_request.call_args_list[2].args
+        assert (method, url) == ("GET", "https://graph.threads.net/v1.0/thread-1")
+        assert mock_request.call_args_list[2].kwargs["params"] == {"fields": "permalink"}
+
+    @patch.object(ThreadsProvider, "_request")
+    def test_a_failed_read_does_not_fail_a_thread_that_is_already_live(self, mock_request):
+        from providers.exceptions import APIError
+        from providers.types import PostType, PublishContent
+
+        mock_request.side_effect = [
+            _response({"id": "container-1"}),
+            _response({"id": "thread-1"}),
+            APIError("boom", platform="threads", status_code=500),
+        ]
+
+        result = ThreadsProvider(CREDENTIALS).publish_post(
+            "token", PublishContent(text="Hello", post_type=PostType.TEXT, extra={"user_id": "1"})
+        )
+
+        assert result.platform_post_id == "thread-1"
+        assert result.url is None
+
+    @patch.object(ThreadsProvider, "_request")
+    def test_a_link_that_is_not_https_is_dropped(self, mock_request):
+        from providers.types import PostType, PublishContent
+
+        mock_request.side_effect = [
+            _response({"id": "container-1"}),
+            _response({"id": "thread-1"}),
+            _response({"permalink": "javascript:alert(1)"}),
+        ]
+
+        result = ThreadsProvider(CREDENTIALS).publish_post(
+            "token", PublishContent(text="Hello", post_type=PostType.TEXT, extra={"user_id": "1"})
+        )
+
+        assert result.url is None

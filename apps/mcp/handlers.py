@@ -26,6 +26,8 @@ from apps.analytics.api_builders import build_account_analytics, build_post_anal
 from apps.api.limits import check_platform_quota
 from apps.api.pagination import decode_offset_cursor, encode_offset_cursor
 from apps.api.schemas import PostResponse
+from apps.composer.google_business import GoogleBusinessSettingsError, updated_google_business_extra
+from apps.composer.google_business import json_schema as google_business_json_schema
 from apps.composer.models import PlatformPost, Post
 from apps.composer.post_settings import API_FIELDS as POST_SETTINGS_FIELDS
 from apps.composer.post_settings import PostSettingsError, updated_post_settings
@@ -196,12 +198,14 @@ def _platform_extra_for_new_post(args: dict, sa: SocialAccount, workspace) -> di
     """
     platform_extra = _youtube_extra_for_new_post(args, sa, workspace)
     data = {name: args[name] for name in POST_SETTINGS_FIELDS if args.get(name) is not None}
-    if not data:
-        return platform_extra
     try:
-        return updated_post_settings(sa, platform_extra, data)
-    except PostSettingsError as exc:
+        if data:
+            platform_extra = updated_post_settings(sa, platform_extra, data)
+        if args.get("google_business") is not None:
+            platform_extra = updated_google_business_extra(sa, platform_extra, args["google_business"])
+    except (PostSettingsError, GoogleBusinessSettingsError) as exc:
         raise JsonRpcError(INVALID_PARAMS, str(exc)) from exc
+    return platform_extra
 
 
 def _parse_iso_datetime(value: Any, field_name: str) -> datetime:
@@ -332,6 +336,7 @@ register_tool(
                 },
                 "youtube": youtube_settings_json_schema(),
                 **post_settings_json_schema(),
+                "google_business": google_business_json_schema(),
             },
             "required": ["social_account_id", "caption"],
             "additionalProperties": False,
@@ -426,6 +431,7 @@ register_tool(
                 },
                 "youtube": youtube_settings_json_schema(),
                 **post_settings_json_schema(),
+                "google_business": google_business_json_schema(),
             },
             "required": ["social_account_id", "caption", "scheduled_at"],
             "additionalProperties": False,

@@ -311,8 +311,32 @@ class ThreadsProvider(SocialProvider):
         thread_id = publish_body.get("id", "")
         return PublishResult(
             platform_post_id=thread_id,
+            url=self._permalink(access_token, thread_id),
             extra=publish_body,
         )
+
+    def _permalink(self, access_token: str, thread_id: str) -> str | None:
+        """The published thread's public link, or ``None`` when Threads gives none.
+
+        ``threads_publish`` returns only the id, and the link cannot be built
+        from it (it carries a shortcode), so it is read back. The thread is
+        live by now: a failure here must not turn a published post into a
+        failed one, which a retry would then post a second time.
+        """
+        if not thread_id:
+            return None
+        try:
+            resp = self._request(
+                "GET",
+                f"{API_BASE}/{thread_id}",
+                access_token=access_token,
+                params={"fields": "permalink"},
+            )
+            link = resp.json().get("permalink")
+        except Exception:
+            logger.warning("Threads: could not read the permalink of %s", thread_id, exc_info=True)
+            return None
+        return link if isinstance(link, str) and link.startswith("https://") else None
 
     def _wait_for_container(self, access_token: str, creation_id: str) -> None:
         """Poll a Threads media container until it is FINISHED.
@@ -422,6 +446,7 @@ class ThreadsProvider(SocialProvider):
         thread_id = publish_body.get("id", "")
         return PublishResult(
             platform_post_id=thread_id,
+            url=self._permalink(access_token, thread_id),
             extra=publish_body,
         )
 
