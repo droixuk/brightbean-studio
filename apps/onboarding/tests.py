@@ -266,7 +266,7 @@ class TestConnectionLinkDiscord:
         from providers.discord import API_BASE, DiscordProvider
 
         guild, channel, webhook = "290926792226357250", "345626669224982402", "347114750880120863"
-        secret = "kKDdjXa1g9tKNs0-_yOwLyALC9gydEWP6gr9sHabuK1vuofjhQDDnlOclJeRIvYK-pj_"
+        secret = "webhook-token-from-discord-for-tests-only"
         grant = {
             "access_token": "user-token",
             "webhook": {"id": webhook, "token": secret, "channel_id": channel, "guild_id": guild},

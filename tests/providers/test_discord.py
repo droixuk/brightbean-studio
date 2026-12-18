@@ -30,7 +30,7 @@ from providers.types import OAuthTokens, PublishContent
 GUILD = "290926792226357250"
 CHANNEL = "345626669224982402"
 WEBHOOK = "347114750880120863"
-SECRET = "kKDdjXa1g9tKNs0-_yOwLyALC9gydEWP6gr9sHabuK1vuofjhQDDnlOclJeRIvYK-pj_"
+SECRET = "webhook-token-from-discord-for-tests-only"
 TOKEN = f"{GUILD}:{CHANNEL}:{WEBHOOK}:{SECRET}"
 WEBHOOK_URL = f"{API_BASE}/webhooks/{WEBHOOK}/{SECRET}"
 

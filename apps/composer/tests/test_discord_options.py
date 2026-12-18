@@ -20,7 +20,7 @@ from providers.discord import API_BASE
 GUILD = "290926792226357250"
 CHANNEL = "345626669224982402"
 WEBHOOK = "347114750880120863"
-SECRET = "kKDdjXa1g9tKNs0-_yOwLyALC9gydEWP6gr9sHabuK1vuofjhQDDnlOclJeRIvYK-pj_"
+SECRET = "webhook-token-from-discord-for-tests-only"
 MESSAGE_ID = "999000111222333444"
 MESSAGE_URL = f"https://discord.com/channels/{GUILD}/{CHANNEL}/{MESSAGE_ID}"
 
