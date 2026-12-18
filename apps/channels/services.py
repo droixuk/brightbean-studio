@@ -111,6 +111,15 @@ def profile_url(account: SocialAccount, extras: dict[str, Any] | None = None) ->
         return f"https://www.reddit.com/{handle}/"
     if platform == "google_business" and extras.get("maps_url"):
         return str(extras["maps_url"])
+    if platform == "discord":
+        # A Discord account is one channel; the stored webhook knows which.
+        from providers.discord import WebhookRef
+        from providers.exceptions import ProviderError
+
+        try:
+            return WebhookRef.parse(account.oauth_access_token).channel_url
+        except ProviderError:
+            return ""
     return ""
 
 

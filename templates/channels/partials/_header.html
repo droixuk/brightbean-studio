@@ -34,9 +34,9 @@ and the actions. Context: the channel page shell context.
                 <span>{% if account.platform == "youtube" %}YouTube{% else %}{{ account.get_platform_display }}{% endif %}</span>
                 {% if account.account_handle %}
                 {% if profile_url %}
-                <a href="{{ profile_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-orange-600 truncate">@{{ account.account_handle|cut:"@" }}</a>
+                <a href="{{ profile_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-orange-600 truncate">{% if account.platform != "discord" %}@{% endif %}{{ account.account_handle|cut:"@" }}</a>
                 {% else %}
-                <span class="truncate">@{{ account.account_handle|cut:"@" }}</span>
+                <span class="truncate">{% if account.platform != "discord" %}@{% endif %}{{ account.account_handle|cut:"@" }}</span>
                 {% endif %}
                 {% elif profile_url %}
                 <a href="{{ profile_url }}" target="_blank" rel="noopener noreferrer" class="hover:text-orange-600">View profile</a>

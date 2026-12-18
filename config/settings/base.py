@@ -429,6 +429,7 @@ CSP_FORM_ACTION = (
     "https://www.linkedin.com",
     "https://www.pinterest.com",
     "https://www.tiktok.com",
+    "https://discord.com",
 )
 CSP_INCLUDE_NONCE_IN = ["script-src"]
 
@@ -613,6 +614,13 @@ PLATFORM_CREDENTIALS_FROM_ENV = {
     "reddit": {
         "composio_api_key": env("PLATFORM_REDDIT_COMPOSIO_API_KEY", default=""),
         "composio_auth_config_id": env("PLATFORM_REDDIT_COMPOSIO_AUTH_CONFIG_ID", default=""),
+    },
+    # Discord - one application's OAuth2 client. Connecting a channel creates a
+    # webhook for it, so no bot and no bot token are involved. See the README
+    # "Discord" section and providers/discord.py.
+    "discord": {
+        "client_id": env("PLATFORM_DISCORD_CLIENT_ID", default=""),
+        "client_secret": env("PLATFORM_DISCORD_CLIENT_SECRET", default=""),
     },
 }
 

@@ -25,6 +25,7 @@ REQUIRED_CREDENTIAL_KEYS = {
     "linkedin_personal": (("client_id",), ("client_secret",)),
     "linkedin_company": (("client_id",), ("client_secret",)),
     "reddit": (("composio_api_key",),),
+    "discord": (("client_id",), ("client_secret",)),
 }
 
 
@@ -57,6 +58,7 @@ class PlatformCredential(models.Model):
         MASTODON = "mastodon", "Mastodon"
         DEVTO = "devto", "DEV.to"
         REDDIT = "reddit", "Reddit"
+        DISCORD = "discord", "Discord"
 
     class TestResult(models.TextChoices):
         SUCCESS = "success", "Success"

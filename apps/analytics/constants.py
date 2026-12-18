@@ -23,4 +23,7 @@ NO_ANALYTICS_PLATFORMS: dict[str, str] = {
     "devto": ("Publishing to DEV.to is supported, but its analytics aren't wired up yet."),
     # RedditProvider implements no metrics methods yet. Same reasoning as DEV.to above.
     "reddit": ("Publishing to Reddit is supported, but its analytics aren't wired up yet."),
+    # A Discord connection is a webhook: it can post to its channel and read
+    # nothing back, so there are no figures to fetch.
+    "discord": ("Discord doesn't report views or reactions for messages posted to a channel."),
 }

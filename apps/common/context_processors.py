@@ -200,6 +200,7 @@ _CONNECT_SUGGESTION_ORDER: tuple[str, ...] = (
     "mastodon",
     "devto",
     "reddit",
+    "discord",
 )
 
 
