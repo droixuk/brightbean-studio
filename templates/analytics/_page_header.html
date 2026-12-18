@@ -32,38 +32,7 @@
                 </button>
                 <div x-show="open" @click.away="open = false" x-cloak
                      style="position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: 280px; background: #fff; border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); border: 1px solid var(--border); padding: 6px;">
-                    <div style="font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-ghost); padding: 6px 10px 4px;">Connected accounts</div>
-                    {% for acc in accounts %}
-                        <a href="{% url 'analytics:account' workspace_id=workspace.id account_id=acc.id %}"
-                           style="display: flex; align-items: center; gap: 10px; padding: 8px 10px; background: {% if acc.id == active_account.id %}var(--surface-1){% else %}none{% endif %}; border-radius: var(--radius-md); text-decoration: none; color: inherit;">
-                            <div class="relative flex-shrink-0">
-                                {% if acc.avatar_url %}
-                                    <img src="{{ acc.avatar_url }}" alt="" style="width: 30px; height: 30px; border-radius: 50%; object-fit: cover;">
-                                {% else %}
-                                    <div style="width: 30px; height: 30px; border-radius: 50%; background: var(--neutral-200); display: flex; align-items: center; justify-content: center; font-weight: 700; color: var(--text-secondary);">{{ acc.account_name|make_list|first|upper }}</div>
-                                {% endif %}
-                                <div class="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-white rounded-full flex items-center justify-center">
-                                    {% include "partials/_platform_icon.html" with platform=acc.platform size="sm" %}
-                                </div>
-                            </div>
-                            <span style="flex: 1; min-width: 0;">
-                                <span style="display: block; font-size: 0.8125rem; font-weight: 600; color: var(--neutral-900); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ acc.account_name }}{% if acc.platform == "youtube" %} <small>YouTube</small>{% endif %}</span>
-                                {% if acc.follower_count %}<span style="display: block; font-size: 0.6875rem; color: var(--text-tertiary);">{{ acc.follower_count|intcomma }} {% if acc.platform == "youtube" %}subscribers{% else %}followers{% endif %}</span>{% endif %}
-                            </span>
-                            {% if acc.analytics_unavailable_reason %}
-                                {% comment %}
-                                Present but unavailable. Listing it silently would be the same
-                                dead end as dropping it from the switcher entirely — select it
-                                and the page body says which of the two reasons applies.
-                                {% endcomment %}
-                                <span title="{{ acc.analytics_unavailable_reason }}"
-                                      style="flex-shrink: 0; font-size: 0.625rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-tertiary); background: var(--surface-2); border-radius: var(--radius-full); padding: 2px 7px;">No data</span>
-                            {% endif %}
-                            {% if acc.id == active_account.id %}
-                                <svg width="16" height="16" fill="none" stroke="var(--primary)" viewBox="0 0 24 24" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                            {% endif %}
-                        </a>
-                    {% endfor %}
+                    {% include "analytics/_switcher_accounts.html" %}
                 </div>
             </div>
 

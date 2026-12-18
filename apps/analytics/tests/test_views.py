@@ -115,12 +115,18 @@ def test_index_lands_on_the_only_account_even_when_disabled(owner_client, worksp
 
 
 @pytest.mark.django_db
-def test_index_prefers_an_account_with_analytics_available(owner_client, workspace):
+def test_an_unknown_account_falls_back_to_one_with_analytics_available(owner_client, workspace):
+    """The index is the all-channels overview now (DROIX), so the fallback for
+    an account id that is not in the workspace is where the preference shows."""
+    import uuid
+
     disabled = _account(workspace, "facebook", "AAA Disabled")
     available = _account(workspace, "instagram_login", "ZZZ Available")
     _disable_analytics("facebook")
 
-    response = owner_client.get(reverse("analytics:index", kwargs={"workspace_id": workspace.id}), follow=True)
+    response = owner_client.get(
+        reverse("analytics:account", kwargs={"workspace_id": workspace.id, "account_id": uuid.uuid4()}), follow=True
+    )
 
     # "facebook" sorts first and would have been the redirect target on
     # ordering alone; availability wins.

@@ -1,0 +1,10 @@
+{% load analytics_extras %}{# One figure in the comparison table: the value, what the platform calls it, and the change. Context: figure (or nothing), days. #}
+{% if figure %}
+    <span style="display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end;">
+        {% if figure.has_comparison %}<span class="a-delta {{ figure.delta|delta_color }}" style="font-size: 10.5px; padding: 1px 6px;" title="{{ figure.previous|fmt_metric }} in the {{ days }} days before. Change calculated by BrightBean.">{{ figure.delta|fmt_signed }}</span>{% endif %}
+        <span{% if figure.estimated %} title="Estimated by BrightBean from per-post counts or follower totals"{% endif %}>{{ figure.value|fmt_metric }}</span>
+    </span>
+    {% if figure.label %}<span style="display: block; font-family: var(--font-sans, inherit); font-size: 0.625rem; color: var(--text-tertiary); margin-top: 1px;">{{ figure.label }}</span>{% endif %}
+{% else %}
+    <span style="color: var(--text-ghost);" title="{{ platform_name }} doesn't report this">—</span>
+{% endif %}

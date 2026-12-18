@@ -23,7 +23,7 @@ from apps.members.models import WorkspaceMembership
 from apps.social_accounts.models import AnalyticsPlatformConfig, SocialAccount
 from apps.workspaces.models import Workspace
 
-from . import services
+from . import overview, services
 from .metrics import PLATFORM_COLOR, PLATFORM_PRIMARY
 
 logger = logging.getLogger(__name__)
@@ -117,7 +117,11 @@ def _parse_page(value: str | None) -> int:
 @login_required
 @require_permission("view_analytics")
 def analytics_index(request: HttpRequest, workspace_id) -> HttpResponse:
-    """Landing route: redirects to the first connected account with analytics."""
+    """Landing route: the all-channels overview (DROIX).
+
+    A workspace with a single channel has nothing to put side by side, so it
+    goes straight to that channel's page, as every workspace used to.
+    """
     workspace = _get_workspace(request, workspace_id)
     enabled = AnalyticsPlatformConfig.enabled_platforms()
     if not enabled:
@@ -129,11 +133,65 @@ def analytics_index(request: HttpRequest, workspace_id) -> HttpResponse:
             "analytics/no_accounts.html",
             {"workspace": workspace},
         )
-    from django.urls import reverse
+    if len(accounts) == 1:
+        return redirect("analytics:account", workspace_id=workspace.id, account_id=accounts[0].id)
 
-    target = _preferred_account(accounts)
+    days = _parse_range(request.GET.get("range"))
+    metric = request.GET.get("metric")
+    if metric not in overview.OVERVIEW_METRICS:
+        metric = overview.DEFAULT_METRIC
+    sort = request.GET.get("sort")
+    if sort not in overview.SORT_KEYS:
+        sort = metric
+    descending = request.GET.get("dir", "asc" if sort == "name" else "desc") != "asc"
 
-    return redirect(reverse("analytics:account", kwargs={"workspace_id": workspace.id, "account_id": target.id}))
+    data = overview.build(accounts, days, enabled)
+    total = data["totals"][metric]
+    context = {
+        "workspace": workspace,
+        "accounts": accounts,
+        "active_account": None,
+        "days": days,
+        "range_choices": RANGE_CHOICES,
+        "primary_color": "var(--primary)",
+        "content_noun": "post",
+        "overview": data,
+        "tiles": [
+            {"key": key, "label": label, "figure": data["totals"][key], "counted": data["counted"][key]}
+            for key, label in overview.OVERVIEW_METRICS.items()
+        ],
+        "metric": metric,
+        "metric_label": overview.OVERVIEW_METRICS[metric],
+        "metric_total": total,
+        "metric_counted": data["counted"][metric],
+        "chips": [{"key": key, "label": label} for key, label in overview.OVERVIEW_METRICS.items()],
+        "bars": overview.ranked_bars(data["rows"], metric),
+        "rows": overview.sort_rows(data["rows"], sort, descending),
+        "sort": sort,
+        "sort_dir": "desc" if descending else "asc",
+        "headers": [
+            {
+                "key": key,
+                "label": label,
+                "active": key == sort,
+                # A second click on the sorted column turns it round.
+                "next_dir": "asc" if (key == sort and descending) or (key != sort and key == "name") else "desc",
+            }
+            for key, label in (
+                ("name", "Channel"),
+                ("audience", "Followers"),
+                ("followers", "New followers"),
+                ("posts", "Posts"),
+                ("views", "Views"),
+                ("engagements", "Engagements"),
+                ("rate", "Engagement rate"),
+            )
+        ],
+        "chart_series_json": json.dumps([round(v, 4) for v in total.current_series]),
+        "chart_previous_json": json.dumps([round(v, 4) for v in total.previous_series]),
+        "chart_labels_json": json.dumps(data["labels"]),
+    }
+    return render(request, "analytics/overview.html", context)
 
 
 @login_required

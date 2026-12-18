@@ -39,6 +39,15 @@ def fmt_metric(value, kind: str = "count") -> str:
 
 
 @register.filter
+def unlocalize_number(value) -> str:
+    """A number for a CSS value: a dot as the decimal mark whatever the locale."""
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return "0"
+
+
+@register.filter
 def fmt_signed(value) -> str:
     """Signed percentage delta with one decimal, no zero sign."""
     try:

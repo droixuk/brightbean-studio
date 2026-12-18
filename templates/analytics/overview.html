@@ -1,0 +1,214 @@
+{% extends "base.html" %}
+{% load analytics_extras humanize %}
+
+{% block title %}Analytics — All channels — Brightbean{% endblock %}
+
+{% block extra_head %}
+{% include "analytics/_styles.html" %}
+<style>
+    .ov-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; }
+    .ov-tile { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; padding: 16px; text-decoration: none; color: inherit; height: 100%; }
+    /* Sparklines are drawn at a fixed width; in a narrow card they shrink instead of spilling out. */
+    .ov-tile svg, .ov-youtube svg { max-width: 100%; }
+    .ov-tile.active { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+    .ov-split { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; align-items: stretch; }
+    @media (max-width: 1100px) { .ov-split { grid-template-columns: minmax(0, 1fr); } }
+    .ov-key { display: inline-flex; align-items: center; gap: 6px; font-size: 0.6875rem; color: var(--text-tertiary); white-space: nowrap; }
+    .ov-key i { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--primary); }
+    .ov-key i.prev { border-top: 1.5px dashed var(--neutral-400); }
+    .ov-key i.tick { width: 0; height: 12px; border-top: 0; border-left: 2px solid var(--neutral-500); }
+    /* A name, a figure and a bar per channel; the bar sits under the name so it gets the card's full width. */
+    .ov-bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto 58px; align-items: center; column-gap: 10px; row-gap: 7px; padding: 9px 8px; border-radius: var(--radius-md); text-decoration: none; color: inherit; }
+    .ov-bar-row:hover { background: var(--surface-1); }
+    .ov-track { grid-column: 1 / -1; position: relative; height: 10px; }
+    .ov-track::before { content: ""; position: absolute; left: 0; right: 0; top: 4px; height: 2px; background: var(--neutral-100); }
+    .ov-bar { position: absolute; left: 0; top: 0; height: 10px; min-width: 2px; background: var(--primary); border-radius: 0 4px 4px 0; }
+    .ov-bar-row:hover .ov-bar { filter: brightness(1.08); }
+    .ov-prev { position: absolute; top: -3px; width: 2px; height: 16px; margin-left: -1px; background: var(--neutral-500); box-shadow: 0 0 0 2px #fff; }
+    .ov-table th a { color: inherit; text-decoration: none; }
+    .ov-table th.sorted { color: var(--text-primary); }
+    .ov-table tbody tr { cursor: default; }
+    .ov-table td.first a { color: inherit; text-decoration: none; }
+    .ov-tag { flex-shrink: 0; font-size: 0.625rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-tertiary); background: var(--surface-2); border-radius: var(--radius-full); padding: 2px 7px; white-space: nowrap; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="analytics-shell">
+    {# Title and controls #}
+    <div style="display: flex; flex-direction: column; gap: 16px; margin-bottom: 22px;">
+        <div>
+            <h1 style="font-size: 1.5rem; font-weight: 600; color: var(--neutral-900); letter-spacing: -0.01em;">Analytics</h1>
+            <p style="font-size: 0.8125rem; color: var(--text-tertiary); margin-top: 2px;">All your channels side by side, against the {{ days }} days before.</p>
+        </div>
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 16px; border-bottom: 1px solid var(--neutral-100);">
+            <div x-data="{ open: false }" style="position: relative;">
+                <button type="button" @click="open = !open" style="display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 8px; background: #fff; border: 1px solid var(--border); border-radius: var(--radius-full); cursor: pointer;">
+                    <span style="width: 32px; height: 32px; border-radius: 50%; background: var(--surface-2); display: flex; align-items: center; justify-content: center; color: var(--text-secondary);">
+                        <svg width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                    </span>
+                    <span style="text-align: left;">
+                        <span style="display: block; font-size: 0.875rem; font-weight: 600; color: var(--neutral-900); line-height: 1.1;">All channels</span>
+                        <span style="display: block; font-size: 0.6875rem; color: var(--text-tertiary);">{{ accounts|length }} connected</span>
+                    </span>
+                    <svg width="16" height="16" fill="none" stroke="var(--neutral-400)" viewBox="0 0 24 24" stroke-width="2" style="margin-left: 2px;"><path d="M19 9l-7 7-7-7"/></svg>
+                </button>
+                <div x-show="open" @click.away="open = false" x-cloak
+                     style="position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; width: 280px; max-height: 70vh; overflow-y: auto; background: #fff; border-radius: var(--radius-xl); box-shadow: var(--shadow-lg); border: 1px solid var(--border); padding: 6px;">
+                    {% include "analytics/_switcher_accounts.html" %}
+                </div>
+            </div>
+            <div class="a-pill-group" aria-label="Period">
+                {% for n in range_choices %}
+                    <a href="?range={{ n }}&metric={{ metric }}" class="{% if n == days %}active{% endif %}">{{ n }}D</a>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 20px;">
+        {# Headline figures. Each one also picks what the two charts below show. #}
+        <div class="ov-tiles">
+            {% for tile in tiles %}
+            <a href="?range={{ days }}&metric={{ tile.key }}" class="a-card a-card-hover ov-tile{% if tile.key == metric %} active{% endif %}" data-tile="{{ tile.key }}"{% if tile.key == metric %} aria-current="true"{% endif %}>
+                <div>
+                    <div style="font-size: 0.75rem; font-weight: 600; color: var(--text-secondary);">{{ tile.label }}</div>
+                    <div class="a-calc-note" style="margin-top: 2px;">
+                        {% if tile.key == "posts" %}Published through BrightBean
+                        {% elif tile.counted %}Added up by BrightBean from {{ tile.counted }} channel{{ tile.counted|pluralize }}
+                        {% else %}No channel reports this yet{% endif %}
+                    </div>
+                </div>
+                <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 8px;">
+                    <span style="font-size: 1.6rem; font-weight: 700; letter-spacing: -0.02em; color: var(--text-primary); line-height: 1;">{% if tile.key == "followers" %}+{% endif %}{{ tile.figure.value|fmt_metric }}</span>
+                    {% if tile.figure.has_comparison %}{% include "analytics/_delta_chip.html" with delta=tile.figure.delta %}{% endif %}
+                </div>
+                <div>{% sparkline tile.figure.current_series primary_color 190 32 %}</div>
+                {% if tile.key == "followers" and overview.audience %}
+                    <div class="a-calc-note">{{ overview.audience|intcomma }} followers in all, on {{ overview.audience_channels }} channel{{ overview.audience_channels|pluralize }}</div>
+                {% endif %}
+            </a>
+            {% endfor %}
+        </div>
+
+        <div class="ov-split">
+            {# Over time: this period against the one before #}
+            <div class="a-card" style="padding: 20px; display: flex; flex-direction: column;">
+                <div style="display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px;">
+                    <div>
+                        <div style="font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px;">{{ metric_label }} · last {{ days }} days</div>
+                        <div style="display: flex; align-items: center; gap: 12px;">
+                            <span style="font-size: 2.25rem; font-weight: 700; letter-spacing: -0.02em; color: var(--text-primary); line-height: 1;">{{ metric_total.value|fmt_metric }}</span>
+                            {% if metric_total.has_comparison %}{% include "analytics/_delta_chip.html" with delta=metric_total.delta large=True %}{% endif %}
+                        </div>
+                    </div>
+                    <div style="display: flex; gap: 14px; flex-wrap: wrap;">
+                        <span class="ov-key"><i></i>Last {{ days }} days</span>
+                        <span class="ov-key"><i class="prev"></i>The {{ days }} days before ({{ metric_total.previous|fmt_metric }})</span>
+                    </div>
+                </div>
+                <div style="position: relative; width: 100%; flex: 1 1 260px; min-height: 260px; overflow: hidden;">
+                    <canvas id="analytics-area-chart"
+                            data-series="{{ chart_series_json }}"
+                            data-previous="{{ chart_previous_json }}"
+                            data-labels="{{ chart_labels_json }}"
+                            data-series-label="Last {{ days }} days"
+                            data-previous-label="The {{ days }} days before"
+                            role="img" aria-label="{{ metric_label }} per day over the last {{ days }} days, against the {{ days }} days before"
+                            style="position: absolute; inset: 0;"></canvas>
+                </div>
+            </div>
+
+            {# By channel: ranked, with a marker for the period before #}
+            <div class="a-card" style="padding: 20px;">
+                <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 10px;">
+                    <div style="font-size: 0.8125rem; font-weight: 600; color: var(--text-secondary);">{{ metric_label }} by channel</div>
+                    <span class="ov-key"><i class="tick"></i>The {{ days }} days before</span>
+                </div>
+                {% for bar in bars %}
+                <a class="ov-bar-row" href="{% url 'analytics:account' workspace_id=workspace.id account_id=bar.row.account.id %}?range={{ days }}"
+                   title="{{ bar.row.account.account_name }} ({{ bar.row.platform_name }}): {{ bar.figure.value|fmt_metric }}{% if bar.figure.label %} {{ bar.figure.label|lower }}{% endif %}, {{ bar.figure.previous|fmt_metric }} in the {{ days }} days before">
+                    {% include "analytics/_channel_badge.html" with acc=bar.row.account sub=bar.figure.label|default:bar.row.platform_name size=26 %}
+                    <span class="a-mono" style="font-size: 0.8125rem; font-weight: 700; color: var(--text-primary); text-align: right;">{{ bar.figure.value|fmt_metric }}</span>
+                    <span style="text-align: right;">{% if bar.figure.has_comparison %}<span class="a-delta {{ bar.figure.delta|delta_color }}" style="font-size: 10.5px; padding: 1px 6px;">{{ bar.figure.delta|fmt_signed }}</span>{% endif %}</span>
+                    <span class="ov-track">
+                        <span class="ov-bar" style="width: {{ bar.width|unlocalize_number }}%;"></span>
+                        {% if bar.figure.has_comparison %}<span class="ov-prev" style="left: {{ bar.previous_width|unlocalize_number }}%;"></span>{% endif %}
+                    </span>
+                </a>
+                {% empty %}
+                <p style="font-size: 0.8125rem; color: var(--text-tertiary); padding: 24px 0;">No connected channel reports this.</p>
+                {% endfor %}
+            </div>
+        </div>
+
+        {# YouTube: its own figures, as YouTube reports them, never mixed into the rest #}
+        {% for yt in overview.youtube %}
+        <div class="a-card ov-youtube" style="padding: 20px;" data-youtube-section>
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px;">
+                <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                    {% include "analytics/_channel_badge.html" with acc=yt.account sub="YouTube" size=30 %}
+                    <span class="ov-tag">Reported by YouTube</span>
+                    {% if yt.reporting_period %}<span class="a-calc-note">{{ yt.reporting_period.start|date:"j M" }} to {{ yt.reporting_period.end|date:"j M Y" }}, Pacific time</span>{% endif %}
+                </div>
+                <a href="{% url 'analytics:account' workspace_id=workspace.id account_id=yt.account.id %}?range={{ days }}" style="font-size: 0.8125rem; font-weight: 600; color: var(--primary); text-decoration: none;">Open YouTube analytics →</a>
+            </div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px;">
+                {% for c in yt.cards %}
+                    <div>{% include "analytics/_stat_card.html" with metric_key=c.metric label=c.label derived=c.derived %}</div>
+                {% endfor %}
+                {% if yt.growth %}
+                    <div>{% include "analytics/_stat_card.html" with metric_key="subscribers" label="New subscribers" derived=yt.growth %}</div>
+                {% endif %}
+            </div>
+            <p class="a-calc-note" style="margin-top: 12px;">These figures come from YouTube Analytics for this channel and are shown as YouTube reports them. Every other number on this page comes from the other platforms or is calculated by BrightBean, is not from YouTube, and includes no YouTube data.</p>
+        </div>
+        {% endfor %}
+
+        {# Every channel, every figure #}
+        <div class="a-card">
+            <div style="padding: 16px 20px; border-bottom: 1px solid var(--neutral-100); display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                <h3 style="font-size: 0.9375rem; font-weight: 600; color: var(--text-primary);">Channels compared</h3>
+                <span class="a-calc-note">Last {{ days }} days. The % is the change against the {{ days }} days before.</span>
+            </div>
+            <div style="overflow-x: auto;">
+                <table class="a-table ov-table">
+                    <thead>
+                        <tr>
+                            {% for h in headers %}
+                            <th class="{% if forloop.first %}first{% endif %}{% if h.active %} sorted{% endif %}"{% if h.active %} aria-sort="{% if sort_dir == 'desc' %}descending{% else %}ascending{% endif %}"{% endif %}>
+                                <a href="?range={{ days }}&metric={{ metric }}&sort={{ h.key }}&dir={{ h.next_dir }}">{{ h.label }}{% if h.active %} {% if sort_dir == "desc" %}↓{% else %}↑{% endif %}{% endif %}</a>
+                            </th>
+                            {% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                        <tr data-channel="{{ row.account.id }}">
+                            <td class="first">
+                                <span style="display: flex; align-items: center; gap: 10px;">
+                                    <a href="{% url 'analytics:account' workspace_id=workspace.id account_id=row.account.id %}?range={{ days }}">{% include "analytics/_channel_badge.html" with acc=row.account sub=row.platform_name %}</a>
+                                    {% if row.unavailable %}<span class="ov-tag" title="{{ row.unavailable }}">No analytics</span>
+                                    {% elif row.is_youtube %}<span class="ov-tag" title="YouTube's figures are shown in their own section, as YouTube reports them">Shown separately</span>{% endif %}
+                                </span>
+                            </td>
+                            <td>{% if row.audience %}{{ row.audience|intcomma }}{% else %}<span style="color: var(--text-ghost);">—</span>{% endif %}</td>
+                            <td>{% include "analytics/_overview_cell.html" with figure=row.figures.followers platform_name=row.platform_name %}</td>
+                            <td>{% include "analytics/_overview_cell.html" with figure=row.figures.posts platform_name=row.platform_name %}</td>
+                            <td>{% include "analytics/_overview_cell.html" with figure=row.figures.views platform_name=row.platform_name %}</td>
+                            <td>{% include "analytics/_overview_cell.html" with figure=row.figures.engagements platform_name=row.platform_name %}</td>
+                            <td>{% if row.rate %}<span title="Engagements ÷ {{ row.rate.denominator }}, calculated by BrightBean">{{ row.rate.value|fmt_metric:"percent" }}</span>{% else %}<span style="color: var(--text-ghost);">—</span>{% endif %}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <p class="a-calc-note" style="display: flex; align-items: flex-start; gap: 6px;">
+            <svg width="13" height="13" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2" style="flex-shrink: 0; margin-top: 1px;" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            <span>Each channel's figures come from its platform. Totals, engagements, engagement rates and % changes are calculated by BrightBean. Platforms count differently (views, impressions, profile views), so a total is a guide to the trend, not an exact audience figure.{% if overview.youtube %} YouTube is not part of any total, chart or ranking here.{% endif %}</span>
+        </p>
+    </div>
+</div>
+{% endblock %}
