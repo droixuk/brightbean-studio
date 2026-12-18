@@ -37,3 +37,13 @@ def test_the_page_shows_the_server_and_only_the_tabs_that_apply(client, member, 
     assert "@Acme Community" not in body
     assert f"https://discord.com/channels/{GUILD}/{CHANNEL}" in body
     assert "?tab=analytics" not in body and "?tab=audience" not in body
+
+
+def test_no_followers_card_for_a_channel_that_has_none(client, member, make_account, action_url):
+    """A Followers card would wait for a total Discord never sends."""
+    client.force_login(member("viewer"))
+    body = client.get(action_url("kpis", _discord(make_account))).content.decode()
+
+    assert 'data-kpi="followers"' not in body
+    assert "No total received yet" not in body
+    assert "report views or reactions" in body
