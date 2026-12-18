@@ -469,12 +469,19 @@ def inbox_items(account: SocialAccount, limit: int = 3) -> list[Any]:
 # ---------------------------------------------------------------------------
 
 
+# Platforms where an account has no followers at all, so a Followers card
+# would wait for a total that never comes. (A Google Business listing has none
+# either; it shows its rating in that place.)
+PLATFORMS_WITHOUT_FOLLOWERS = frozenset({"discord"})
+
+
 def kpi_cards(account: SocialAccount, days: int = 28) -> dict[str, Any]:
     """Followers (with growth when snapshots allow) and up to two primary metrics."""
     from apps.analytics import services as analytics
 
     out: dict[str, Any] = {
         "followers": account.follower_count,
+        "show_followers": account.platform not in PLATFORMS_WITHOUT_FOLLOWERS,
         "growth": None,
         "cards": [],
         "unavailable": "",
